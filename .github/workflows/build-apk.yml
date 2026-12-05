@@ -18,7 +18,6 @@ jobs:
   android:
     name: Android APK (Tauri)
     runs-on: ubuntu-latest
-    # Job-level env so that step-level `if:` conditions can read these values.
     env:
       LOG: ${{ github.workspace }}/apk.log
       R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
@@ -43,7 +42,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Resolve Android SDK and NDK
+      - name: Resolve Android SDK, NDK and binutils
         shell: bash
         run: |
           set -o pipefail
@@ -62,10 +61,27 @@ jobs:
               "$SDKM" --install "ndk;27.2.12479018" 2>&1 | tail -n 20
               NDK="$SDK/ndk/27.2.12479018"
             fi
+            TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+            BIN="$TOOLCHAIN/bin"
             echo "Using NDK: $NDK"
+            echo "Using LLVM binutils: $BIN"
+            test -x "$BIN/llvm-ar"
+            test -x "$BIN/llvm-ranlib"
+            # openssl-src derives prefixed GNU tool names from the Android target.
+            # NDK r30 ships llvm-ar/llvm-ranlib only, so provide the expected names.
+            mkdir -p "$HOME/.local/bin"
+            ln -sf "$BIN/llvm-ar" "$HOME/.local/bin/aarch64-linux-android-ar"
+            ln -sf "$BIN/llvm-ranlib" "$HOME/.local/bin/aarch64-linux-android-ranlib"
+            ln -sf "$BIN/llvm-nm" "$HOME/.local/bin/aarch64-linux-android-nm"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            echo "$BIN" >> "$GITHUB_PATH"
             echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
             echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
             echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+            echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+            echo "RANLIB_aarch64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
+            echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+            echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
           } 2>&1 | tee -a "$LOG"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -75,7 +91,6 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      # Strictly increasing version per build so the OTA check sees it as newer.
       - name: Set build version
         shell: bash
         run: |
@@ -93,8 +108,6 @@ jobs:
             console.log('version set to', v);
           " 2>&1 | tee -a "$LOG"
 
-      # openssl is pulled in transitively and has no prebuilt libssl for
-      # aarch64-linux-android, so the vendored build compiles it from source.
       - name: Install vendored-openssl build deps
         shell: bash
         run: |
@@ -135,7 +148,6 @@ jobs:
           set -o pipefail
           mkdir -p out
           find src-tauri/gen/android -name '*.apk' -print -exec cp {} out/ \; || true
-          # Stable, human-friendly name: netfly_<version>.apk
           V="$(node -p "require('./package.json').version")"
           first="$(ls out/*.apk 2>/dev/null | head -n1 || true)"
           if [ -n "$first" ]; then
@@ -153,16 +165,9 @@ jobs:
             const files = fs.existsSync('out') ? fs.readdirSync('out').filter(f => f.endsWith('.apk')) : [];
             if (!files.length) { console.log('no apk, skipping manifest'); process.exit(0); }
             const apk = files[0];
-            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
-            const base = r2
-              ? r2 + '/android/'
-              : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
-            const manifest = {
-              version,
-              notes: 'Netfly native ' + version + ' (Android)',
-              pub_date: new Date().toISOString(),
-              url: base + encodeURIComponent(apk)
-            };
+            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+$/, '');
+            const base = r2 ? r2 + '/android/' : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
+            const manifest = { version, notes: 'Netfly native ' + version + ' (Android)', pub_date: new Date().toISOString(), url: base + encodeURIComponent(apk) };
             fs.writeFileSync('out/latest-android.json', JSON.stringify(manifest, null, 2));
             console.log(JSON.stringify(manifest, null, 2));
           "
@@ -174,19 +179,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
-          gh release view native-latest >/dev/null 2>&1 || \
-            gh release create native-latest --title "Netfly native (latest)" \
-              --notes "Builds automatiques de main. Miroir : les binaires de reference sont sur Cloudflare R2." --latest
+          gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main. Miroir : les binaires de reference sont sur Cloudflare R2." --latest
           shopt -s nullglob
           files=(out/*)
-          if [ ${#files[@]} -gt 0 ]; then
-            gh release upload native-latest "${files[@]}" --clobber
-          else
-            echo "nothing to upload"
-          fi
+          if [ ${#files[@]} -gt 0 ]; then gh release upload native-latest "${files[@]}" --clobber; else echo "nothing to upload"; fi
 
-      # Primary distribution on Cloudflare R2. Manifest uploaded LAST.
-      # Skipped (job stays green) while the R2 secrets are not configured.
       - name: Upload to Cloudflare R2 (primary)
         if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
         shell: bash
@@ -202,12 +199,10 @@ jobs:
           shopt -s nullglob
           for f in out/*.apk; do
             echo "uploading $f"
-            aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" \
-              --content-type application/vnd.android.package-archive 2>&1 | tee -a r2.log
+            aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive 2>&1 | tee -a r2.log
           done
           if [ -f out/latest-android.json ]; then
-            aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" \
-              --content-type application/json --cache-control "no-cache" 2>&1 | tee -a r2.log
+            aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache" 2>&1 | tee -a r2.log
           fi
 
       - name: Verify public R2 URLs answer (HTTP 200/206)
@@ -217,16 +212,9 @@ jobs:
           set -o pipefail
           BASE="${R2_PUBLIC_URL%/}"
           fail=0
-          check() {
-            code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$1" || echo 000)
-            echo "$code  $1" | tee -a r2.log
-            case "$code" in 200|206) ;; *) fail=1 ;; esac
-          }
+          check() { code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$1" || echo 000); echo "$code  $1" | tee -a r2.log; case "$code" in 200|206) ;; *) fail=1 ;; esac; }
           check "$BASE/latest-android.json"
-          for f in out/*.apk; do
-            [ -f "$f" ] || continue
-            check "$BASE/android/$(basename "$f")"
-          done
+          for f in out/*.apk; do [ -f "$f" ] || continue; check "$BASE/android/$(basename "$f")"; done
           [ "$fail" = 0 ] || { echo "public URL check failed: is the bucket public?"; exit 1; }
 
       - name: Post failing log to PR
@@ -235,12 +223,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          {
-            echo '### build-apk: Android failure'
-            echo '```'
-            tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"
-            echo '```'
-          } > body.md
+          { echo '### build-apk: Android failure'; echo '```'; tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"; echo '```'; } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
 
       - name: Upload APK artifact
