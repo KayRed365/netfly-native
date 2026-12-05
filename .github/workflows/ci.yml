@@ -26,6 +26,7 @@ jobs:
       - name: Install, type-check and build
         shell: bash
         run: |
+          set -o pipefail
           npm install 2>&1 | tee -a ci-log.txt
           npm run build 2>&1 | tee -a ci-log.txt
       - name: Upload web dist
@@ -39,7 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          { echo '### CI log: frontend (last 5000 chars)'; echo '```'; tail -c 5000 ci-log.txt; echo '```'; } > body.md
+          { echo '### CI log: frontend (last 5000 chars)'; echo '```'; tail -c 5000 ci-log.txt; echo; echo '```'; } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
 
   rust-check:
@@ -70,6 +71,7 @@ jobs:
       - name: Build web and generate placeholder icons
         shell: bash
         run: |
+          set -o pipefail
           npm install 2>&1 | tee -a ci-log.txt
           npm run build 2>&1 | tee -a ci-log.txt
           python3 scripts/make_icon.py 2>&1 | tee -a ci-log.txt
@@ -77,11 +79,13 @@ jobs:
       - name: cargo check
         shell: bash
         working-directory: src-tauri
-        run: cargo check --color never 2>&1 | tee -a ../ci-log.txt
+        run: |
+          set -o pipefail
+          cargo check --color never 2>&1 | tee -a ../ci-log.txt
       - name: Post failing log to the PR
         if: failure() && github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          { echo '### CI log: rust (last 6000 chars)'; echo '```'; tail -c 6000 ci-log.txt; echo '```'; } > body.md
+          { echo '### CI log: rust (last 6000 chars)'; echo '```'; tail -c 6000 ci-log.txt; echo; echo '```'; } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
