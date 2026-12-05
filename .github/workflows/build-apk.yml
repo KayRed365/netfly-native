@@ -75,8 +75,22 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      # openssl is pulled in transitively and has no prebuilt libssl for
+      # aarch64-linux-android, so the vendored build compiles it from source.
+      # That needs perl + make, present on the runner, and NASM is not used on
+      # this target.
+      - name: Install vendored-openssl build deps
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo apt-get update -qq 2>&1 | tail -n 3 | tee -a "$LOG"
+          sudo apt-get install -y -qq perl make 2>&1 | tail -n 5 | tee -a "$LOG"
+
       - name: Install dependencies
         shell: bash
+        env:
+          # Baked into the bundle so the Android OTA check hits R2 first.
+          VITE_R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
         run: |
           set -o pipefail
           npm install 2>&1 | tail -n 30 | tee -a "$LOG"
@@ -97,6 +111,8 @@ jobs:
 
       - name: Build APK (debug, arm64 only for first green)
         shell: bash
+        env:
+          VITE_R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
         run: |
           set -o pipefail
           npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"
@@ -111,10 +127,13 @@ jobs:
           ls -la out | tee -a "$LOG"
 
       # No Tauri updater plugin on Android: the app polls this plain manifest
-      # and hands the URL to the system package installer.
+      # and hands the URL to the system package installer. The URL points at
+      # R2 when configured, GitHub otherwise.
       - name: Build latest-android.json
         if: success() && github.ref == 'refs/heads/main'
         shell: bash
+        env:
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
         run: |
           node -e "
             const fs = require('fs');
@@ -122,7 +141,10 @@ jobs:
             const files = fs.existsSync('out') ? fs.readdirSync('out').filter(f => f.endsWith('.apk')) : [];
             if (!files.length) { console.log('no apk, skipping manifest'); process.exit(0); }
             const apk = files[0];
-            const base = 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
+            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
+            const base = r2
+              ? r2 + '/android/'
+              : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
             const manifest = {
               version,
               notes: 'Netfly native ' + version + ' (Android)',
@@ -133,7 +155,7 @@ jobs:
             console.log(JSON.stringify(manifest, null, 2));
           "
 
-      - name: Publish to GitHub Release
+      - name: Publish to GitHub Release (mirror)
         if: success() && github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -142,13 +164,53 @@ jobs:
           set -o pipefail
           gh release view native-latest >/dev/null 2>&1 || \
             gh release create native-latest --title "Netfly native (latest)" \
-              --notes "Builds automatiques de la branche main. EXE Windows et APK Android." --latest
+              --notes "Builds automatiques de la branche main. EXE Windows et APK Android. Miroir : les binaires de référence sont sur Cloudflare R2." --latest
           shopt -s nullglob
           files=(out/*)
           if [ ${#files[@]} -gt 0 ]; then
             gh release upload native-latest "${files[@]}" --clobber
           else
             echo "nothing to upload"
+          fi
+
+      # Primary distribution on Cloudflare R2. Skipped when the secrets are
+      # not set, so the job stays green while they are being configured.
+      - name: Configure rclone for R2
+        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        shell: bash
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          mkdir -p "$HOME/.config/rclone"
+          cat > "$HOME/.config/rclone/rclone.conf" <<EOF
+          [r2]
+          type = s3
+          provider = Cloudflare
+          access_key_id = $R2_ACCESS_KEY_ID
+          secret_access_key = $R2_SECRET_ACCESS_KEY
+          endpoint = $R2_ENDPOINT
+          acl = private
+          no_check_bucket = true
+          EOF
+
+      - name: Upload to Cloudflare R2 (primary)
+        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        shell: bash
+        env:
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -o pipefail
+          sudo apt-get install -y -qq rclone 2>&1 | tail -n 3
+          shopt -s nullglob
+          for f in out/*.apk; do
+            [ -f "$f" ] || continue
+            echo "uploading $f"
+            rclone copyto "$f" "r2:${R2_BUCKET}/android/$(basename "$f")" --s3-no-check-bucket -v 2>&1 | tee -a r2.log
+          done
+          if [ -f out/latest-android.json ]; then
+            rclone copyto out/latest-android.json "r2:${R2_BUCKET}/latest-android.json" --s3-no-check-bucket -v 2>&1 | tee -a r2.log
           fi
 
       - name: Post failing log to PR
@@ -172,3 +234,11 @@ jobs:
           name: netfly-android-apk
           path: out/*
           if-no-files-found: warn
+
+      - name: Upload R2 log artifact
+        if: always() && env.R2_ENDPOINT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: netfly-android-r2-log
+          path: r2.log
+          if-no-files-found: ignore
