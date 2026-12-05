@@ -57,9 +57,14 @@ tauri-plugin-process = "2"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
+# Build time matters more than the last few hundred KB here: a full-LTO,
+# single-codegen-unit release build of this graph takes 40-60 minutes on a
+# windows-latest runner and never produced an installer. Thin LTO with
+# parallel codegen links roughly 4x faster for a marginally larger binary.
 [profile.release]
 panic = "abort"
-codegen-units = 1
-lto = true
+codegen-units = 16
+lto = "thin"
 opt-level = "s"
 strip = true
+incremental = false
