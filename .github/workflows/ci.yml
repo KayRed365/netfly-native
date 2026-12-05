@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, "feat/**", "fix/**" ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  frontend:
+    name: Frontend (type-check + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install
+      - name: Type-check and Vite build
+        id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run typecheck 2>&1 | tee typecheck.log
+          npx vite build 2>&1 | tee build.log
+      - name: Show full logs on failure
+        if: failure()
+        run: |
+          echo "=== typecheck.log ===" && cat typecheck.log || true
+          echo "=== build.log ===" && cat build.log || true
+      - name: Post failing log to PR
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '### CI: frontend failure'
+            echo '**typecheck.log**'
+            echo '```'
+            cat typecheck.log | tail -c 2000 || true
+            echo '```'
+            echo '**build.log**'
+            echo '```'
+            cat build.log | tail -c 2000 || true
+            echo '```'
+          } > body.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
+
+  rust-check:
+    name: Rust (cargo check, Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            build-essential \
+            curl wget file \
+            libssl-dev \
+            libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Build web + generate icons
+        shell: bash
+        run: |
+          set -o pipefail
+          npm install
+          npm run typecheck
+          npx vite build
+          python3 scripts/make_icon.py
+          npx tauri icon app-icon.png
+      - name: cargo check
+        shell: bash
+        working-directory: src-tauri
+        run: cargo check --color never 2>&1 | tee ../rust.log
+      - name: Post failing log to PR
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '### CI: rust failure'
+            echo '```'
+            tail -c 5000 rust.log || true
+            echo '```'
+          } > body.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file body.md

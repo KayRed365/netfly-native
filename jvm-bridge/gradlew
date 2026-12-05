@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# Minimal Gradle wrapper stub — replaced by `gradle wrapper` during CI.
+exec gradle "$@"

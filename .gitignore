@@ -1,0 +1,31 @@
+node_modules/
+dist/
+.vite/
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+# Rust
+src-tauri/target/
+target/
+
+# Tauri generated mobile projects and signing files
+src-tauri/gen/
+*.jks
+*.keystore
+
+# Java / Gradle
+.gradle/
+**/build/
+jvm-bridge/libs/dex2jvm.jar
+
+# Native runtimes and media output
+src-tauri/resources/jre/
+src-tauri/resources/mpv/
+.netfly/
+downloads/
+
+.env
+.env.*
+!.env.example
