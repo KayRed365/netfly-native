@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 jobs:
@@ -27,7 +27,6 @@ jobs:
           echo "runner: $(uname -a)" > "$LOG"
           echo "ANDROID_HOME=${ANDROID_HOME:-unset}" >> "$LOG"
           echo "ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-unset}" >> "$LOG"
-          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-unset}" >> "$LOG"
           cat "$LOG"
       - uses: actions/checkout@v4
         with:
@@ -39,6 +38,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
       # The ubuntu-latest image ships the Android SDK and several NDKs.
       # We reuse them instead of android-actions/setup-android, which failed
       # before any log line on the first runs.
@@ -67,34 +67,90 @@ jobs:
             echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
             echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           } 2>&1 | tee -a "$LOG"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+
       - name: Install dependencies
         shell: bash
         run: |
           set -o pipefail
           npm install 2>&1 | tail -n 30 | tee -a "$LOG"
+
       - name: Generate icons
         shell: bash
         run: |
           set -o pipefail
           python3 scripts/make_icon.py 2>&1 | tee -a "$LOG"
           npx tauri icon app-icon.png 2>&1 | tail -n 20 | tee -a "$LOG"
+
       - name: Tauri Android init
         shell: bash
         run: |
           set -o pipefail
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tee -a "$LOG"
+
       - name: Build APK (debug, arm64 only for first green)
         shell: bash
         run: |
           set -o pipefail
           npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"
+
+      - name: Collect APK
+        if: success()
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          find src-tauri/gen/android -name '*.apk' -print -exec cp {} out/ \; || true
+          ls -la out | tee -a "$LOG"
+
+      # No Tauri updater plugin on Android: the app polls this plain manifest
+      # and hands the URL to the system package installer.
+      - name: Build latest-android.json
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            const version = JSON.parse(fs.readFileSync('package.json','utf8')).version;
+            const files = fs.existsSync('out') ? fs.readdirSync('out').filter(f => f.endsWith('.apk')) : [];
+            if (!files.length) { console.log('no apk, skipping manifest'); process.exit(0); }
+            const apk = files[0];
+            const base = 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
+            const manifest = {
+              version,
+              notes: 'Netfly native ' + version + ' (Android)',
+              pub_date: new Date().toISOString(),
+              url: base + encodeURIComponent(apk)
+            };
+            fs.writeFileSync('out/latest-android.json', JSON.stringify(manifest, null, 2));
+            console.log(JSON.stringify(manifest, null, 2));
+          "
+
+      - name: Publish to GitHub Release
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          gh release view native-latest >/dev/null 2>&1 || \
+            gh release create native-latest --title "Netfly native (latest)" \
+              --notes "Builds automatiques de la branche main. EXE Windows et APK Android." --latest
+          shopt -s nullglob
+          files=(out/*)
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload native-latest "${files[@]}" --clobber
+          else
+            echo "nothing to upload"
+          fi
+
       - name: Post failing log to PR
         if: failure() && github.event_name == 'pull_request'
         shell: bash
@@ -108,10 +164,11 @@ jobs:
             echo '```'
           } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
-      - name: Upload APK
+
+      - name: Upload APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: netfly-android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: out/*
           if-no-files-found: warn

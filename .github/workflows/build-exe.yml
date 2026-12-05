@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: exe-${{ github.ref }}
+  group: exe-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: write
 
 jobs:
@@ -30,18 +30,106 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+
       - name: Install dependencies
         run: npm install
+
       - name: Generate icons
         shell: bash
         run: |
           python scripts/make_icon.py
           npx tauri icon app-icon.png
-      - name: Build Tauri app (no installer for first green)
+
+      # The updater block is injected rather than committed: without a signing
+      # key Tauri refuses to build when "createUpdaterArtifacts" is on, and we
+      # still want green builds on forks / PRs that have no secret.
+      - name: Enable updater artifacts (only with a signing key)
+        if: env.TAURI_SIGNING_PRIVATE_KEY != ''
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = 'src-tauri/tauri.conf.json';
+            const c = JSON.parse(fs.readFileSync(p, 'utf8'));
+            c.bundle.createUpdaterArtifacts = true;
+            c.plugins = c.plugins || {};
+            c.plugins.updater = {
+              pubkey: process.env.TAURI_UPDATER_PUBKEY || '',
+              endpoints: ['https://github.com/KayRed365/netfly-native/releases/latest/download/latest.json']
+            };
+            fs.writeFileSync(p, JSON.stringify(c, null, 2));
+            console.log('updater enabled');
+          "
+
+      - name: Build Tauri app
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          npx tauri build 2>&1 | tee exe.log
+
+      - name: Collect artifacts
+        if: success()
         shell: bash
         run: |
           set -o pipefail
-          npx tauri build --no-bundle 2>&1 | tee exe.log
+          mkdir -p out
+          B=src-tauri/target/release/bundle
+          find "$B" -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.sig' -o -name '*.zip' \) -print -exec cp {} out/ \; || true
+          cp src-tauri/target/release/*.exe out/ 2>/dev/null || true
+          ls -la out
+
+      # latest.json is what the updater plugin polls. The signature comes from
+      # the .sig emitted next to the installer when signing is configured.
+      - name: Build latest.json
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const version = JSON.parse(fs.readFileSync('package.json','utf8')).version;
+            const files = fs.existsSync('out') ? fs.readdirSync('out') : [];
+            const installer = files.find(f => f.endsWith('.msi')) || files.find(f => f.endsWith('-setup.exe'));
+            if (!installer) { console.log('no installer, skipping latest.json'); process.exit(0); }
+            const sigFile = files.find(f => f === installer + '.sig');
+            const signature = sigFile ? fs.readFileSync(path.join('out', sigFile), 'utf8').trim() : '';
+            const base = 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
+            const manifest = {
+              version,
+              notes: 'Netfly native ' + version,
+              pub_date: new Date().toISOString(),
+              platforms: {
+                'windows-x86_64': { signature, url: base + encodeURIComponent(installer) }
+              }
+            };
+            fs.writeFileSync('out/latest.json', JSON.stringify(manifest, null, 2));
+            console.log(JSON.stringify(manifest, null, 2));
+          "
+
+      - name: Publish to GitHub Release
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          gh release view native-latest >/dev/null 2>&1 || \
+            gh release create native-latest --title "Netfly native (latest)" \
+              --notes "Builds automatiques de la branche main. EXE Windows et APK Android." --latest
+          shopt -s nullglob
+          files=(out/*)
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload native-latest "${files[@]}" --clobber
+          else
+            echo "nothing to upload"
+          fi
+
       - name: Post failing log to PR
         if: failure() && github.event_name == 'pull_request'
         shell: bash
@@ -55,10 +143,11 @@ jobs:
             echo '```'
           } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
-      - name: Upload EXE
+
+      - name: Upload EXE artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: netfly-windows-exe
-          path: src-tauri/target/release/*.exe
+          path: out/*
           if-no-files-found: warn
