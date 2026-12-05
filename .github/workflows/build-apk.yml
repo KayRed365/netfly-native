@@ -2,7 +2,7 @@ name: build-apk
 
 on:
   push:
-    branches: [ main, "fix/**", "feat/**" ]
+    branches: [ main ]
   pull_request:
   workflow_dispatch:
 
@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LOG: ${{ github.workspace }}/apk.log
+      GH_REPO: ${{ github.repository }}
+      RUST_BACKTRACE: "1"
       R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
       R2_BUCKET: ${{ secrets.R2_BUCKET }}
       R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
@@ -29,7 +31,7 @@ jobs:
         shell: bash
         run: |
           echo "runner: $(uname -a)" > "$LOG"
-          echo "ANDROID_HOME=${ANDROID_HOME:-unset}" >> "$LOG"
+          echo "commit: ${GITHUB_SHA::7} event: ${{ github.event_name }}" >> "$LOG"
           cat "$LOG"
       - uses: actions/checkout@v4
         with:
@@ -47,6 +49,7 @@ jobs:
         run: |
           set -o pipefail
           {
+            echo "=== STEP: resolve sdk/ndk ==="
             SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
             echo "SDK root: $SDK"
             echo "NDKs present:"; ls "$SDK/ndk" 2>/dev/null || echo "(none)"
@@ -54,25 +57,15 @@ jobs:
             if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
               NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
             fi
-            if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-              echo "No NDK found, installing ndk;27.2.12479018"
-              SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
-              yes | "$SDKM" --licenses > /dev/null 2>&1 || true
-              "$SDKM" --install "ndk;27.2.12479018" 2>&1 | tail -n 20
-              NDK="$SDK/ndk/27.2.12479018"
-            fi
             TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
             BIN="$TOOLCHAIN/bin"
             echo "Using NDK: $NDK"
-            echo "Using LLVM binutils: $BIN"
             test -x "$BIN/llvm-ar"
             test -x "$BIN/llvm-ranlib"
-            # openssl-src derives prefixed GNU tool names from the Android target.
-            # NDK r30 ships llvm-ar/llvm-ranlib only, so provide the expected names.
             mkdir -p "$HOME/.local/bin"
-            ln -sf "$BIN/llvm-ar" "$HOME/.local/bin/aarch64-linux-android-ar"
-            ln -sf "$BIN/llvm-ranlib" "$HOME/.local/bin/aarch64-linux-android-ranlib"
-            ln -sf "$BIN/llvm-nm" "$HOME/.local/bin/aarch64-linux-android-nm"
+            for t in ar ranlib nm strip objcopy; do
+              ln -sf "$BIN/llvm-$t" "$HOME/.local/bin/aarch64-linux-android-$t"
+            done
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
             echo "$BIN" >> "$GITHUB_PATH"
             echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
@@ -112,6 +105,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          echo "=== STEP: apt deps ===" >> "$LOG"
           sudo apt-get update -qq 2>&1 | tail -n 3 | tee -a "$LOG"
           sudo apt-get install -y -qq perl make 2>&1 | tail -n 5 | tee -a "$LOG"
 
@@ -119,26 +113,30 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          echo "=== STEP: npm install ===" >> "$LOG"
           npm install 2>&1 | tail -n 30 | tee -a "$LOG"
 
       - name: Generate icons
         shell: bash
         run: |
           set -o pipefail
+          echo "=== STEP: icons ===" >> "$LOG"
           python3 scripts/make_icon.py 2>&1 | tee -a "$LOG"
-          npx tauri icon app-icon.png 2>&1 | tail -n 20 | tee -a "$LOG"
+          npx tauri icon app-icon.png 2>&1 | tail -n 5 | tee -a "$LOG"
 
       - name: Tauri Android init
         shell: bash
         run: |
           set -o pipefail
+          echo "=== STEP: android init ===" >> "$LOG"
           rm -rf src-tauri/gen/android
-          npx tauri android init --ci 2>&1 | tee -a "$LOG"
+          npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
 
       - name: Build APK (debug, arm64 only for first green)
         shell: bash
         run: |
           set -o pipefail
+          echo "=== STEP: tauri android build ===" >> "$LOG"
           npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"
 
       - name: Collect APK
@@ -146,13 +144,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          echo "=== STEP: collect apk ===" >> "$LOG"
           mkdir -p out
-          find src-tauri/gen/android -name '*.apk' -print -exec cp {} out/ \; || true
+          find src-tauri/gen/android -name '*.apk' -print -exec cp {} out/ \; | tee -a "$LOG" || true
           V="$(node -p "require('./package.json').version")"
           first="$(ls out/*.apk 2>/dev/null | head -n1 || true)"
-          if [ -n "$first" ]; then
-            mv "$first" "out/netfly_${V}.apk"
-          fi
+          if [ -n "$first" ]; then mv "$first" "out/netfly_${V}.apk"; fi
           ls -la out | tee -a "$LOG"
 
       - name: Build latest-android.json
@@ -195,10 +192,8 @@ jobs:
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
           set -o pipefail
-          aws --version
           shopt -s nullglob
           for f in out/*.apk; do
-            echo "uploading $f"
             aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive 2>&1 | tee -a r2.log
           done
           if [ -f out/latest-android.json ]; then
@@ -218,13 +213,23 @@ jobs:
           [ "$fail" = 0 ] || { echo "public URL check failed: is the bucket public?"; exit 1; }
 
       - name: Post failing log to PR
-        if: failure() && github.event_name == 'pull_request'
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          { echo '### build-apk: Android failure'; echo '```'; tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"; echo '```'; } > body.md
-          gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
+          PR="${{ github.event.pull_request.number }}"
+          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          {
+            echo "### build-apk: Android failure (${{ github.event_name }}, ${GITHUB_SHA::7})"
+            echo '```'
+            grep '=== STEP' "$LOG" 2>/dev/null | tail -n 1 || true
+            echo '...'
+            tail -c 9000 "$LOG" 2>/dev/null || echo "(apk.log absent)"
+            echo '```'
+          } > body.md
+          cat body.md
+          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; fi
 
       - name: Upload APK artifact
         if: success()
@@ -233,11 +238,3 @@ jobs:
           name: netfly-android-apk
           path: out/*
           if-no-files-found: warn
-
-      - name: Upload R2 log artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: netfly-android-r2-log
-          path: r2.log
-          if-no-files-found: ignore
