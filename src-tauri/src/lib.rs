@@ -1,0 +1,82 @@
+//! Netfly native shell.
+//!
+//! Three subsystems, each isolated behind a module so a failure in one
+//! (no JRE installed, no mpv binary, offline) degrades instead of crashing
+//! the whole app:
+//!
+//! - `repo`      CloudStream RepoManager: reads repo.json / plugins.json,
+//!               filters by language and media type, downloads .cs3 files.
+//! - `jvm_bridge` Talks to the embedded JRE (EXE only) over stdio JSON-lines,
+//!               which hosts dex2jvm + Android mocks + the loaded plugin.
+//! - `torrent`   librqbit session wrapper: add a torrent/magnet, expose a
+//!               byte-range HTTP stream for sequential playback.
+//! - `player`    Launches the platform video backend (mpv on desktop; the
+//!               Android side is a Kotlin Tauri plugin, see
+//!               android/app/.../PlayerPlugin.kt).
+
+mod jvm_bridge;
+mod player;
+mod repo;
+mod torrent;
+
+use std::sync::Arc;
+
+use tauri::Manager;
+use tokio::sync::Mutex as AsyncMutex;
+
+pub struct AppState {
+    pub torrents: Arc<AsyncMutex<Option<torrent::TorrentEngine>>>,
+    pub jvm: Arc<AsyncMutex<jvm_bridge::JvmBridge>>,
+}
+
+#[tauri::command]
+fn native_platform() -> &'static str {
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()))
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("app data dir must resolve");
+            std::fs::create_dir_all(&data_dir).ok();
+
+            app.manage(AppState {
+                torrents: Arc::new(AsyncMutex::new(None)),
+                jvm: Arc::new(AsyncMutex::new(jvm_bridge::JvmBridge::new(data_dir.clone()))),
+            });
+            app.manage(repo::RepoManagerState::new(data_dir));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            native_platform,
+            repo::repo_list_plugins,
+            repo::repo_install_plugin,
+            jvm_bridge::jvm_bridge_health,
+            jvm_bridge::jvm_invoke_plugin,
+            torrent::torrent_add,
+            torrent::torrent_stream_url,
+            player::mpv_play,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the Netfly native application");
+}
