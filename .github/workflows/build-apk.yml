@@ -2,8 +2,17 @@ name: build-apk
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "fix/**", "feat/**" ]
+  pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
 
 jobs:
   android:
@@ -13,33 +22,57 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          node-version: "22"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "17"
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
       - name: Install NDK and platform
-        run: sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
-      - name: Install Tauri system dependencies
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libxdo-dev build-essential curl wget file libssl-dev libgtk-3-dev
+          sdkmanager --install "ndk;27.0.12077973" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - name: Install dependencies
         run: npm install
+      - name: Generate icons
+        shell: bash
+        run: |
+          python3 scripts/make_icon.py
+          npx tauri icon app-icon.png
       - name: Tauri Android init
-        run: npx tauri android init --ci
+        shell: bash
+        run: |
+          set -o pipefail
+          rm -f src-tauri/gen/android/.gitkeep
+          npx tauri android init --ci 2>&1 | tee apk.log
+      - name: Build APK (debug, unsigned, arm64 only for first green)
+        shell: bash
+        run: |
+          set -o pipefail
+          npx tauri android build --apk --debug --target aarch64 2>&1 | tee -a apk.log
+      - name: Post failing log to PR
+        if: failure() && github.event_name == 'pull_request'
+        shell: bash
         env:
-          NDK_HOME: ${{ env.ANDROID_NDK_ROOT }}
-      - name: Build APK
-        run: npx tauri android build --apk
-        env:
-          NDK_HOME: ${{ env.ANDROID_NDK_ROOT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '### build-apk: Android failure'
+            echo '```'
+            tail -c 6000 apk.log || true
+            echo '```'
+          } > body.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: netfly-android-apk
