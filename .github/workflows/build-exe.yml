@@ -1,0 +1,30 @@
+name: build-exe
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows EXE (Tauri)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: Install dependencies
+        run: npm install
+      - name: Build Tauri app (no bundle for first green)
+        run: npx tauri build --no-bundle
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: netfly-windows-exe
+          path: src-tauri/target/release/netfly*.exe
+          if-no-files-found: warn
