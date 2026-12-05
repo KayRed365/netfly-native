@@ -32,8 +32,17 @@ jobs:
       - name: Install NDK and platform
         shell: bash
         run: |
-          sdkmanager --install "ndk;27.0.12077973" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          set -o pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "SDK root: $SDK" | tee apk.log
+          SDKM="$(command -v sdkmanager || echo "$SDK/cmdline-tools/latest/bin/sdkmanager")"
+          echo "sdkmanager: $SDKM" | tee -a apk.log
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --install "ndk;27.0.12077973" "platforms;android-34" "build-tools;34.0.0" "platform-tools" 2>&1 | tail -n 40 | tee -a apk.log
+          ls "$SDK/ndk" | tee -a apk.log
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK/ndk/27.0.12077973" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
@@ -41,19 +50,24 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - name: Install dependencies
-        run: npm install
+        shell: bash
+        run: |
+          set -o pipefail
+          npm install 2>&1 | tail -n 30 | tee -a apk.log
       - name: Generate icons
         shell: bash
         run: |
-          python3 scripts/make_icon.py
-          npx tauri icon app-icon.png
+          set -o pipefail
+          python3 scripts/make_icon.py 2>&1 | tee -a apk.log
+          npx tauri icon app-icon.png 2>&1 | tail -n 20 | tee -a apk.log
       - name: Tauri Android init
         shell: bash
         run: |
           set -o pipefail
           rm -f src-tauri/gen/android/.gitkeep
-          npx tauri android init --ci 2>&1 | tee apk.log
-      - name: Build APK (debug, unsigned, arm64 only for first green)
+          rmdir src-tauri/gen/android 2>/dev/null || true
+          npx tauri android init --ci 2>&1 | tee -a apk.log
+      - name: Build APK (debug, arm64 only for first green)
         shell: bash
         run: |
           set -o pipefail
@@ -67,7 +81,7 @@ jobs:
           {
             echo '### build-apk: Android failure'
             echo '```'
-            tail -c 6000 apk.log || true
+            tail -c 6000 apk.log 2>/dev/null || echo "(apk.log absent : échec avant la première étape journalisée)"
             echo '```'
           } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
