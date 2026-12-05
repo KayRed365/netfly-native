@@ -1,0 +1,31 @@
+:root {
+  color: #f5f2e9;
+  background: #080808;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: radial-gradient(circle at 75% 0%, #2a2111 0, #0b0b0b 36%, #050505 100%); }
+button, input { font: inherit; }
+button { border: 1px solid #9b7b34; background: #c7a14d; color: #090909; border-radius: 12px; padding: 10px 14px; font-weight: 800; cursor: pointer; }
+button:hover { background: #dfbc67; }
+input { width: 100%; border: 1px solid #383225; background: #111; color: white; border-radius: 12px; padding: 12px; }
+main { width: min(1180px, calc(100% - 32px)); margin: auto; padding: 30px 0 80px; }
+header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+h1 { margin: 0; font-size: clamp(2rem, 6vw, 4.8rem); letter-spacing: -0.06em; }
+.eyebrow { margin: 0 0 4px; color: #d4af5a; font-size: .78rem; letter-spacing: .35em; }
+.platform { border: 1px solid #655126; border-radius: 999px; padding: 8px 12px; color: #d7b86d; }
+.player-card, .grid article, .plugins article { border: 1px solid #2d281f; background: rgba(16,16,16,.86); box-shadow: 0 22px 80px rgba(0,0,0,.35); }
+.player-card { border-radius: 24px; overflow: hidden; }
+.player-placeholder { aspect-ratio: 16/7; min-height: 280px; display: grid; place-content: center; text-align: center; gap: 10px; background: linear-gradient(130deg, #080808, #251c0e); }
+.player-placeholder span { color: #cfa64b; letter-spacing: .35em; }
+.player-actions { display: flex; gap: 14px; align-items: center; padding: 16px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 18px; }
+.grid article { border-radius: 18px; padding: 18px; }
+.grid h2 { margin-top: 0; }
+.grid p, small { color: #9b968c; }
+.plugins { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 18px; }
+.plugins article { border-radius: 16px; padding: 14px; display: grid; gap: 10px; }
+.plugins span { color: #9b968c; font-size: .86rem; }
+@media (max-width: 720px) { .grid { grid-template-columns: 1fr; } .player-placeholder { min-height: 210px; } .player-actions { align-items: flex-start; flex-direction: column; } }
