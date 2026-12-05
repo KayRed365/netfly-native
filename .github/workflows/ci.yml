@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,25 +23,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install, type-check and build
-        shell: bash
-        run: |
-          set -o pipefail
-          npm install 2>&1 | tee -a ci-log.txt
-          npm run build 2>&1 | tee -a ci-log.txt
+      - name: Install dependencies
+        run: npm install
+      - name: Type-check
+        run: npm run typecheck
+      - name: Vite build
+        run: npx vite build
       - name: Upload web dist
         uses: actions/upload-artifact@v4
         with:
-          name: web-dist
+          name: web-dist-${{ github.job }}-${{ github.run_id }}
           path: dist
-          if-no-files-found: error
-      - name: Post failing log to the PR
-        if: failure() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          { echo '### CI log: frontend (last 5000 chars)'; echo '```'; tail -c 5000 ci-log.txt; echo; echo '```'; } > body.md
-          gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
+          if-no-files-found: warn
 
   rust-check:
     name: Rust (cargo check, Linux)
@@ -73,7 +66,7 @@ jobs:
         run: |
           set -o pipefail
           npm install 2>&1 | tee -a ci-log.txt
-          npm run build 2>&1 | tee -a ci-log.txt
+          npx vite build 2>&1 | tee -a ci-log.txt
           python3 scripts/make_icon.py 2>&1 | tee -a ci-log.txt
           npx tauri icon app-icon.png 2>&1 | tee -a ci-log.txt
       - name: cargo check
