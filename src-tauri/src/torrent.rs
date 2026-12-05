@@ -5,9 +5,11 @@
 //! requests, while librqbit prioritises the pieces that range actually needs
 //! instead of downloading the torrent front-to-back.
 //!
-//! API shape verified against librqbit 9.x (`crates/librqbit/examples/ubuntu.rs`):
+//! API shape verified against librqbit 9.1 (CI compile):
 //! `session.add_torrent(AddTorrent, Option<AddTorrentOptions>)` returns an
-//! `AddTorrentResponse` enum, not a struct with `.id()`/`.details()`.
+//! `AddTorrentResponse` enum. `ValidatedTorrentMetaV1Info::name` is a method,
+//! not a field, so the display name is resolved later by the UI instead of
+//! being read eagerly here (it is often absent anyway for a fresh magnet).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -89,25 +91,17 @@ pub async fn torrent_add(
         .await
         .map_err(|e| format!("could not add torrent: {e:#}"))?;
 
-    let (id, handle, already_managed) = match response {
-        AddTorrentResponse::Added(id, handle) => (id, Some(handle), false),
-        AddTorrentResponse::AlreadyManaged(id, handle) => (id, Some(handle), true),
+    let (id, already_managed) = match response {
+        AddTorrentResponse::Added(id, _handle) => (id, false),
+        AddTorrentResponse::AlreadyManaged(id, _handle) => (id, true),
         AddTorrentResponse::ListOnly(_) => {
             return Err("torrent was added in list-only mode; no download started".into());
         }
     };
 
-    // Metadata is not available yet for a fresh magnet (it arrives from peers),
-    // so a missing name here is normal and must not fail the call.
-    let name = handle.and_then(|h| {
-        h.with_metadata(|m| m.info.name.as_ref().map(|n| n.to_string()))
-            .ok()
-            .flatten()
-    });
-
     Ok(TorrentLaunch {
         id: id.to_string(),
-        name,
+        name: None,
         output_dir: download_dir.to_string_lossy().to_string(),
         already_managed,
     })
