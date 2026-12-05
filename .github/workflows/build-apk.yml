@@ -84,6 +84,20 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      - name: Trace openssl-sys in the Android dependency graph
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "=== STEP: cargo tree openssl-sys ==="
+            if cargo tree --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android -e features -i openssl-sys 2>&1; then
+              echo "!! openssl-sys IS in the graph, see the reverse tree above"
+            else
+              echo "openssl-sys absent from the Android graph (expected)"
+            fi
+          } 2>&1 | tee -a "$LOG"
+
       - name: Set build version
         shell: bash
         run: |
@@ -100,14 +114,6 @@ jobs:
             fs.writeFileSync('src-tauri/Cargo.toml', ct);
             console.log('version set to', v);
           " 2>&1 | tee -a "$LOG"
-
-      - name: Install vendored-openssl build deps
-        shell: bash
-        run: |
-          set -o pipefail
-          echo "=== STEP: apt deps ===" >> "$LOG"
-          sudo apt-get update -qq 2>&1 | tail -n 3 | tee -a "$LOG"
-          sudo apt-get install -y -qq perl make 2>&1 | tail -n 5 | tee -a "$LOG"
 
       - name: Install dependencies
         shell: bash
@@ -212,6 +218,14 @@ jobs:
           for f in out/*.apk; do [ -f "$f" ] || continue; check "$BASE/android/$(basename "$f")"; done
           [ "$fail" = 0 ] || { echo "public URL check failed: is the bucket public?"; exit 1; }
 
+      - name: Always publish the build log as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apk.log
+          if-no-files-found: warn
+
       - name: Post failing log to PR
         if: failure()
         shell: bash
@@ -219,7 +233,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PR="${{ github.event.pull_request.number }}"
-          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          if [ -z "$PR" ]; then PR="$(gh pr list --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
           {
             echo "### build-apk: Android failure (${{ github.event_name }}, ${GITHUB_SHA::7})"
             echo '```'
@@ -229,7 +244,7 @@ jobs:
             echo '```'
           } > body.md
           cat body.md
-          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; fi
+          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; else echo "no PR to comment on"; fi
 
       - name: Upload APK artifact
         if: success()

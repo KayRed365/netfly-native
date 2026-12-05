@@ -16,8 +16,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
 tauri-plugin-fs = "2"
-tauri-plugin-http = "2"
 tauri-plugin-dialog = "2"
+
+# IMPORTANT (Android): the default feature set of tauri-plugin-http enables
+# reqwest's native-tls, which drags in openssl-sys. There is no prebuilt
+# libssl for aarch64-linux-android on the runner and pkg-config refuses to
+# cross-compile, so the whole Android build dies in openssl-sys' build script.
+# Pinning rustls here keeps the dependency graph openssl-free.
+tauri-plugin-http = { version = "2", default-features = false, features = ["rustls-tls"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,13 +52,6 @@ librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 # tauri-plugin-process is what gives us relaunch() after the installer ran.
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-
-[target.'cfg(target_os = "android")'.dependencies]
-# A transitive dependency still pulls openssl-sys when cross-compiling for
-# aarch64-linux-android, and there is no prebuilt libssl for that target on the
-# runner. Force the vendored build (compiled from source with the NDK clang the
-# Tauri Android build already configures) so pkg-config is never consulted.
-openssl = { version = "0.10", features = ["vendored"] }
 
 [features]
 default = ["custom-protocol"]
