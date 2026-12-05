@@ -33,6 +33,11 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+        env:
+          # Baked into the bundle so the updater can hit R2 directly instead
+          # of only the GitHub mirror. Empty when the secret is not set yet,
+          # which is fine: updater.ts falls back to GitHub in that case.
+          VITE_R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
 
       - name: Generate icons
         shell: bash
@@ -43,25 +48,33 @@ jobs:
       # The updater block is injected rather than committed: without a signing
       # key Tauri refuses to build when "createUpdaterArtifacts" is on, and we
       # still want green builds on forks / PRs that have no secret.
+      #
+      # Endpoint order: R2 first (free egress, works for a private repo
+      # without a GitHub session), GitHub Release as a fallback mirror.
       - name: Enable updater artifacts (only with a signing key)
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
         run: |
           node -e "
             const fs = require('fs');
             const p = 'src-tauri/tauri.conf.json';
             const c = JSON.parse(fs.readFileSync(p, 'utf8'));
             c.bundle.createUpdaterArtifacts = true;
+            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
+            const endpoints = [];
+            if (r2) endpoints.push(r2 + '/latest.json');
+            endpoints.push('https://github.com/KayRed365/netfly-native/releases/latest/download/latest.json');
             c.plugins = c.plugins || {};
             c.plugins.updater = {
               pubkey: process.env.TAURI_UPDATER_PUBKEY || '',
-              endpoints: ['https://github.com/KayRed365/netfly-native/releases/latest/download/latest.json']
+              endpoints
             };
             fs.writeFileSync(p, JSON.stringify(c, null, 2));
-            console.log('updater enabled');
+            console.log('updater enabled, endpoints:', endpoints);
           "
 
       - name: Build Tauri app
@@ -86,9 +99,13 @@ jobs:
 
       # latest.json is what the updater plugin polls. The signature comes from
       # the .sig emitted next to the installer when signing is configured.
+      # URLs point at R2 when it is configured (stable, fast, free egress),
+      # GitHub otherwise.
       - name: Build latest.json
         if: success() && github.ref == 'refs/heads/main'
         shell: bash
+        env:
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
         run: |
           node -e "
             const fs = require('fs');
@@ -99,7 +116,10 @@ jobs:
             if (!installer) { console.log('no installer, skipping latest.json'); process.exit(0); }
             const sigFile = files.find(f => f === installer + '.sig');
             const signature = sigFile ? fs.readFileSync(path.join('out', sigFile), 'utf8').trim() : '';
-            const base = 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
+            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
+            const base = r2
+              ? r2 + '/windows/'
+              : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
             const manifest = {
               version,
               notes: 'Netfly native ' + version,
@@ -112,7 +132,7 @@ jobs:
             console.log(JSON.stringify(manifest, null, 2));
           "
 
-      - name: Publish to GitHub Release
+      - name: Publish to GitHub Release (mirror)
         if: success() && github.ref == 'refs/heads/main'
         shell: bash
         env:
@@ -121,13 +141,57 @@ jobs:
           set -o pipefail
           gh release view native-latest >/dev/null 2>&1 || \
             gh release create native-latest --title "Netfly native (latest)" \
-              --notes "Builds automatiques de la branche main. EXE Windows et APK Android." --latest
+              --notes "Builds automatiques de la branche main. EXE Windows et APK Android. Miroir : les binaires de référence sont sur Cloudflare R2." --latest
           shopt -s nullglob
           files=(out/*)
           if [ ${#files[@]} -gt 0 ]; then
             gh release upload native-latest "${files[@]}" --clobber
           else
             echo "nothing to upload"
+          fi
+
+      # Primary distribution. Requires R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY /
+      # R2_ENDPOINT / R2_BUCKET as repo secrets. Silently skipped otherwise so
+      # the job still goes green while those are being set up.
+      - name: Configure rclone for R2
+        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        shell: bash
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          mkdir -p "$HOME/.config/rclone"
+          cat > "$HOME/.config/rclone/rclone.conf" <<EOF
+          [r2]
+          type = s3
+          provider = Cloudflare
+          access_key_id = $R2_ACCESS_KEY_ID
+          secret_access_key = $R2_SECRET_ACCESS_KEY
+          endpoint = $R2_ENDPOINT
+          acl = private
+          no_check_bucket = true
+          EOF
+
+      - name: Upload to Cloudflare R2 (primary)
+        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        shell: bash
+        env:
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -o pipefail
+          curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip
+          unzip -q /tmp/rclone.zip -d /tmp
+          RCLONE="$(find /tmp -maxdepth 2 -name rclone -type f | head -n1)"
+          chmod +x "$RCLONE"
+          shopt -s nullglob
+          for f in out/*.msi out/*.exe out/*.sig out/*.zip; do
+            [ -f "$f" ] || continue
+            echo "uploading $f"
+            "$RCLONE" copyto "$f" "r2:${R2_BUCKET}/windows/$(basename "$f")" --s3-no-check-bucket -v 2>&1 | tee -a r2.log
+          done
+          if [ -f out/latest.json ]; then
+            "$RCLONE" copyto out/latest.json "r2:${R2_BUCKET}/latest.json" --s3-no-check-bucket -v 2>&1 | tee -a r2.log
           fi
 
       - name: Post failing log to PR
@@ -151,3 +215,11 @@ jobs:
           name: netfly-windows-exe
           path: out/*
           if-no-files-found: warn
+
+      - name: Upload R2 log artifact
+        if: always() && env.R2_ENDPOINT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: netfly-windows-r2-log
+          path: r2.log
+          if-no-files-found: ignore
