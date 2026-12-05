@@ -12,9 +12,9 @@
 //!   <- { "id": "...", "ok": false, "error": { "code": "...", "message": "..." } }
 //!
 //! On Android there is no embedded JRE: plugins load natively through
-//! `DexClassLoader` in Kotlin (see android/.../Cs3Plugin.kt), so this module
-//! is compiled out there and the Tauri commands return a clear error instead
-//! of trying to spawn a JVM that does not exist on-device.
+//! `DexClassLoader` in Kotlin (see android/.../Cs3Plugin.kt), so these
+//! commands return a clear error there instead of trying to spawn a JVM
+//! that does not exist on-device.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -24,7 +24,6 @@ use serde_json::Value;
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::Mutex as AsyncMutex;
 
 use crate::AppState;
 
@@ -111,7 +110,12 @@ impl JvmBridge {
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| format!("could not start embedded JVM ({}): {e}", self.java_binary().display()))?;
+            .map_err(|e| {
+                format!(
+                    "could not start embedded JVM ({}): {e}",
+                    self.java_binary().display()
+                )
+            })?;
 
         self.stdin = child.stdin.take();
         self.child = Some(child);
@@ -127,7 +131,10 @@ impl JvmBridge {
             .ok_or_else(|| "JVM bridge stdin unavailable".to_string())?;
         let mut line = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         line.push(b'\n');
-        stdin.write_all(&line).await.map_err(|e| format!("write to JVM bridge failed: {e}"))?;
+        stdin
+            .write_all(&line)
+            .await
+            .map_err(|e| format!("write to JVM bridge failed: {e}"))?;
         stdin.flush().await.ok();
 
         let stdout = self
@@ -148,7 +155,8 @@ impl JvmBridge {
             c.stdout = Some(reader.into_inner().into_inner());
         }
 
-        serde_json::from_str(&response_line).map_err(|e| format!("malformed JVM bridge response: {e}"))
+        serde_json::from_str(&response_line)
+            .map_err(|e| format!("malformed JVM bridge response: {e}"))
     }
 }
 
