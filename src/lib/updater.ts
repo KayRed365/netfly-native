@@ -5,21 +5,41 @@
  * its updater plugin for desktop targets:
  *
  *  - Desktop (Windows): @tauri-apps/plugin-updater. The CI publishes a
- *    signed latest.json next to the installer in the GitHub Release. The
- *    plugin verifies the minisign signature, downloads and installs
- *    silently, then we relaunch().
+ *    signed latest.json to Cloudflare R2 (primary) and to the GitHub Release
+ *    (mirror). The plugin verifies the minisign signature, downloads and
+ *    installs silently, then we relaunch().
  *
  *  - Android: no plugin. We fetch latest-android.json ourselves, compare
  *    semver against the version compiled into the binary, and hand the APK
  *    URL to the system, which runs its own package installer. There is no
  *    silent install on Android without being a device owner app.
  *
+ * Distribution is R2-first. R2 has free unlimited egress and serves over a
+ * public bucket URL that does not require a GitHub session, which matters
+ * because netfly-native may stay a private repo (private Release assets 404
+ * without auth). GitHub Releases is kept as a fallback mirror.
+ *
  * Anything that throws (offline, no release yet, no signing key configured)
  * is swallowed: an update check must never block startup.
  */
 
-const ANDROID_MANIFEST =
+// Injected at build time from the R2_PUBLIC_URL secret (see build-apk.yml).
+// Empty when the frontend is built without the secret, in which case we only
+// use the GitHub mirror.
+const R2_PUBLIC_URL = (import.meta.env.VITE_R2_PUBLIC_URL as string | undefined) || "";
+
+const GITHUB_ANDROID_MANIFEST =
   "https://github.com/KayRed365/netfly-native/releases/latest/download/latest-android.json";
+
+/** R2 first, then the GitHub mirror. */
+function androidManifestUrls(): string[] {
+  const urls: string[] = [];
+  if (R2_PUBLIC_URL) {
+    urls.push(`${R2_PUBLIC_URL.replace(/\/$/, "")}/latest-android.json`);
+  }
+  urls.push(GITHUB_ANDROID_MANIFEST);
+  return urls;
+}
 
 export interface AvailableUpdate {
   version: string;
@@ -73,27 +93,33 @@ async function platform(): Promise<string> {
 }
 
 async function checkAndroid(current: string): Promise<AvailableUpdate | null> {
-  const response = await fetch(`${ANDROID_MANIFEST}?t=${Date.now()}`, {
-    cache: "no-store"
-  });
-  if (!response.ok) return null;
+  // Try each mirror in order; first one that answers with a newer version wins.
+  for (const base of androidManifestUrls()) {
+    try {
+      const response = await fetch(`${base}?t=${Date.now()}`, { cache: "no-store" });
+      if (!response.ok) continue;
 
-  const manifest = (await response.json()) as {
-    version?: string;
-    url?: string;
-    notes?: string;
-  };
+      const manifest = (await response.json()) as {
+        version?: string;
+        url?: string;
+        notes?: string;
+      };
 
-  if (!manifest.version || !manifest.url) return null;
-  if (!isNewer(manifest.version, current)) return null;
+      if (!manifest.version || !manifest.url) continue;
+      if (!isNewer(manifest.version, current)) return null;
 
-  return {
-    kind: "android",
-    version: manifest.version,
-    currentVersion: current,
-    notes: manifest.notes,
-    url: manifest.url
-  };
+      return {
+        kind: "android",
+        version: manifest.version,
+        currentVersion: current,
+        notes: manifest.notes,
+        url: manifest.url
+      };
+    } catch {
+      // Try the next mirror.
+    }
+  }
+  return null;
 }
 
 async function checkDesktop(current: string): Promise<AvailableUpdate | null> {
