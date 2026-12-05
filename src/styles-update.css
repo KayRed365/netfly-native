@@ -1,0 +1,123 @@
+/* Update prompt. Imported from styles.css so the base sheet stays untouched. */
+
+.update-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 6, 8, 0.72);
+  backdrop-filter: blur(10px);
+}
+
+.update-card {
+  width: min(100%, 460px);
+  padding: 26px 26px 22px;
+  border-radius: 18px;
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  color: #f4f4f5;
+}
+
+.update-eyebrow {
+  margin: 0 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: #e8c37a;
+}
+
+.update-card h2 {
+  margin: 0 0 10px;
+  font-size: 19px;
+  line-height: 1.35;
+}
+
+.update-versions {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #a1a1aa;
+}
+
+.update-versions strong {
+  color: #e8c37a;
+}
+
+.update-notes {
+  margin: 0 0 14px;
+  max-height: 140px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #c4c4c8;
+  white-space: pre-wrap;
+}
+
+.update-bar {
+  height: 6px;
+  margin: 14px 0 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.update-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e8c37a, #f3dca8);
+  transition: width 0.25s ease;
+}
+
+.update-status {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: #a1a1aa;
+}
+
+.update-error {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #f87171;
+  word-break: break-word;
+}
+
+.update-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+.update-actions button {
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: 11px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.update-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.update-ghost {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #d4d4d8;
+}
+
+.update-primary {
+  background: #e8c37a;
+  color: #15150f;
+}
+
+.update-hint {
+  margin: 12px 0 0;
+  font-size: 11px;
+  color: #8b8b93;
+}

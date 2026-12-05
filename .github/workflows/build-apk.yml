@@ -3,45 +3,253 @@ name: build-apk
 on:
   push:
     branches: [ main ]
+  pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: apk-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: write
 
 jobs:
   android:
     name: Android APK (Tauri)
     runs-on: ubuntu-latest
+    env:
+      LOG: ${{ github.workspace }}/apk.log
+      GH_REPO: ${{ github.repository }}
+      RUST_BACKTRACE: "1"
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+      VITE_R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
     steps:
+      - name: Start log
+        shell: bash
+        run: |
+          echo "runner: $(uname -a)" > "$LOG"
+          echo "commit: ${GITHUB_SHA::7} event: ${{ github.event_name }}" >> "$LOG"
+          cat "$LOG"
       - uses: actions/checkout@v4
+        with:
+          clean: false
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          node-version: "22"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-      - name: Install NDK and platform
-        run: sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
-      - name: Install Tauri system dependencies
+          java-version: "17"
+
+      - name: Resolve Android SDK, NDK and binutils
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libxdo-dev build-essential curl wget file libssl-dev libgtk-3-dev
+          set -o pipefail
+          {
+            echo "=== STEP: resolve sdk/ndk ==="
+            SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            echo "SDK root: $SDK"
+            echo "NDKs present:"; ls "$SDK/ndk" 2>/dev/null || echo "(none)"
+            NDK="${ANDROID_NDK_LATEST_HOME:-}"
+            if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+              NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+            fi
+            TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+            BIN="$TOOLCHAIN/bin"
+            echo "Using NDK: $NDK"
+            test -x "$BIN/llvm-ar"
+            test -x "$BIN/llvm-ranlib"
+            mkdir -p "$HOME/.local/bin"
+            for t in ar ranlib nm strip objcopy; do
+              ln -sf "$BIN/llvm-$t" "$HOME/.local/bin/aarch64-linux-android-$t"
+            done
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            echo "$BIN" >> "$GITHUB_PATH"
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+            echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+            echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+            echo "RANLIB_aarch64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
+            echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
+            echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
+          } 2>&1 | tee -a "$LOG"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Trace openssl-sys in the Android dependency graph
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "=== STEP: cargo tree openssl-sys ==="
+            if cargo tree --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android -e features -i openssl-sys 2>&1; then
+              echo "!! openssl-sys IS in the graph, see the reverse tree above"
+            else
+              echo "openssl-sys absent from the Android graph (expected)"
+            fi
+          } 2>&1 | tee -a "$LOG"
+
+      - name: Set build version
+        shell: bash
+        run: |
+          VERSION="0.1.${{ github.run_number }}"
+          node -e "
+            const fs = require('fs');
+            const v = '$VERSION';
+            const pj = JSON.parse(fs.readFileSync('package.json','utf8')); pj.version = v;
+            fs.writeFileSync('package.json', JSON.stringify(pj, null, 2));
+            const tc = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')); tc.version = v;
+            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(tc, null, 2));
+            let ct = fs.readFileSync('src-tauri/Cargo.toml','utf8');
+            ct = ct.replace(/^version = \".*\"/m, 'version = \"' + v + '\"');
+            fs.writeFileSync('src-tauri/Cargo.toml', ct);
+            console.log('version set to', v);
+          " 2>&1 | tee -a "$LOG"
+
       - name: Install dependencies
-        run: npm install
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== STEP: npm install ===" >> "$LOG"
+          npm install 2>&1 | tail -n 30 | tee -a "$LOG"
+
+      - name: Generate icons
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== STEP: icons ===" >> "$LOG"
+          python3 scripts/make_icon.py 2>&1 | tee -a "$LOG"
+          npx tauri icon app-icon.png 2>&1 | tail -n 5 | tee -a "$LOG"
+
       - name: Tauri Android init
-        run: npx tauri android init --ci
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== STEP: android init ===" >> "$LOG"
+          rm -rf src-tauri/gen/android
+          npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
+
+      - name: Build APK (debug, arm64 only for first green)
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== STEP: tauri android build ===" >> "$LOG"
+          npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"
+
+      - name: Collect APK
+        if: success()
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "=== STEP: collect apk ===" >> "$LOG"
+          mkdir -p out
+          find src-tauri/gen/android -name '*.apk' -print -exec cp {} out/ \; | tee -a "$LOG" || true
+          V="$(node -p "require('./package.json').version")"
+          first="$(ls out/*.apk 2>/dev/null | head -n1 || true)"
+          if [ -n "$first" ]; then mv "$first" "out/netfly_${V}.apk"; fi
+          ls -la out | tee -a "$LOG"
+
+      - name: Build latest-android.json
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('fs');
+            const version = JSON.parse(fs.readFileSync('package.json','utf8')).version;
+            const files = fs.existsSync('out') ? fs.readdirSync('out').filter(f => f.endsWith('.apk')) : [];
+            if (!files.length) { console.log('no apk, skipping manifest'); process.exit(0); }
+            const apk = files[0];
+            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+$/, '');
+            const base = r2 ? r2 + '/android/' : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
+            const manifest = { version, notes: 'Netfly native ' + version + ' (Android)', pub_date: new Date().toISOString(), url: base + encodeURIComponent(apk) };
+            fs.writeFileSync('out/latest-android.json', JSON.stringify(manifest, null, 2));
+            console.log(JSON.stringify(manifest, null, 2));
+          "
+
+      - name: Publish to GitHub Release (mirror)
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
         env:
-          NDK_HOME: ${{ env.ANDROID_NDK_ROOT }}
-      - name: Build APK
-        run: npx tauri android build --apk
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main. Miroir : les binaires de reference sont sur Cloudflare R2." --latest
+          shopt -s nullglob
+          files=(out/*)
+          if [ ${#files[@]} -gt 0 ]; then gh release upload native-latest "${files[@]}" --clobber; else echo "nothing to upload"; fi
+
+      - name: Upload to Cloudflare R2 (primary)
+        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        shell: bash
         env:
-          NDK_HOME: ${{ env.ANDROID_NDK_ROOT }}
-      - name: Upload APK
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          for f in out/*.apk; do
+            aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive 2>&1 | tee -a r2.log
+          done
+          if [ -f out/latest-android.json ]; then
+            aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache" 2>&1 | tee -a r2.log
+          fi
+
+      - name: Verify public R2 URLs answer (HTTP 200/206)
+        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != '' && env.R2_PUBLIC_URL != ''
+        shell: bash
+        run: |
+          set -o pipefail
+          BASE="${R2_PUBLIC_URL%/}"
+          fail=0
+          check() { code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$1" || echo 000); echo "$code  $1" | tee -a r2.log; case "$code" in 200|206) ;; *) fail=1 ;; esac; }
+          check "$BASE/latest-android.json"
+          for f in out/*.apk; do [ -f "$f" ] || continue; check "$BASE/android/$(basename "$f")"; done
+          [ "$fail" = 0 ] || { echo "public URL check failed: is the bucket public?"; exit 1; }
+
+      - name: Always publish the build log as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apk.log
+          if-no-files-found: warn
+
+      - name: Post failing log to PR
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR="${{ github.event.pull_request.number }}"
+          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          if [ -z "$PR" ]; then PR="$(gh pr list --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          {
+            echo "### build-apk: Android failure (${{ github.event_name }}, ${GITHUB_SHA::7})"
+            echo '```'
+            grep '=== STEP' "$LOG" 2>/dev/null | tail -n 1 || true
+            echo '...'
+            tail -c 9000 "$LOG" 2>/dev/null || echo "(apk.log absent)"
+            echo '```'
+          } > body.md
+          cat body.md
+          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; else echo "no PR to comment on"; fi
+
+      - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: netfly-android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: out/*
           if-no-files-found: warn

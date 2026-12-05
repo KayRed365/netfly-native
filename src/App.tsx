@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { NativePlayer } from "./components/NativePlayer";
+import { UpdatePrompt } from "./components/UpdatePrompt";
 import { nativeBridge, type PluginDescriptor } from "./lib/native-bridge";
 
 const DEFAULT_REPO = "https://raw.githubusercontent.com/recloudstream/cloudstream-extensions/master/repo.json";
@@ -28,6 +29,8 @@ export default function App() {
 
   return (
     <main>
+      <UpdatePrompt />
+
       <header>
         <div>
           <p className="eyebrow">NETFLY</p>

@@ -42,17 +42,38 @@ fn native_platform() -> &'static str {
     }
 }
 
+/// Version baked in at compile time. The Android OTA check compares this to
+/// the `version` field of latest-android.json; the desktop updater uses the
+/// plugin instead and never reads this.
+#[tauri::command]
+fn native_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()),
+        )
         .init();
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    // Updater + relaunch are desktop-only. On Android these crates are not
+    // even compiled in (see the target-gated section of Cargo.toml).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder = builder
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(tauri_plugin_process::init());
+    }
+
+    builder
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -69,6 +90,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             native_platform,
+            native_version,
             repo::repo_list_plugins,
             repo::repo_install_plugin,
             jvm_bridge::jvm_bridge_health,
