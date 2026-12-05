@@ -25,16 +25,35 @@ jobs:
           node-version: "22"
       - name: Install dependencies
         run: npm install
-      - name: Type-check
-        run: npm run typecheck
-      - name: Vite build
-        run: npx vite build
-      - name: Upload web dist
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-dist-${{ github.job }}-${{ github.run_id }}
-          path: dist
-          if-no-files-found: warn
+      - name: Type-check and Vite build
+        id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run typecheck 2>&1 | tee typecheck.log
+          npx vite build 2>&1 | tee build.log
+      - name: Show full logs on failure
+        if: failure()
+        run: |
+          echo "=== typecheck.log ===" && cat typecheck.log || true
+          echo "=== build.log ===" && cat build.log || true
+      - name: Post failing log to PR
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '### CI: frontend failure'
+            echo '**typecheck.log**'
+            echo '```'
+            cat typecheck.log | tail -c 2000 || true
+            echo '```'
+            echo '**build.log**'
+            echo '```'
+            cat build.log | tail -c 2000 || true
+            echo '```'
+          } > body.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
 
   rust-check:
     name: Rust (cargo check, Linux)
@@ -61,24 +80,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-      - name: Build web and generate placeholder icons
+      - name: Build web + generate icons
         shell: bash
         run: |
           set -o pipefail
-          npm install 2>&1 | tee -a ci-log.txt
-          npx vite build 2>&1 | tee -a ci-log.txt
-          python3 scripts/make_icon.py 2>&1 | tee -a ci-log.txt
-          npx tauri icon app-icon.png 2>&1 | tee -a ci-log.txt
+          npm install
+          npm run typecheck
+          npx vite build
+          python3 scripts/make_icon.py
+          npx tauri icon app-icon.png
       - name: cargo check
         shell: bash
         working-directory: src-tauri
-        run: |
-          set -o pipefail
-          cargo check --color never 2>&1 | tee -a ../ci-log.txt
-      - name: Post failing log to the PR
+        run: cargo check --color never 2>&1 | tee ../rust.log
+      - name: Post failing log to PR
         if: failure() && github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          { echo '### CI log: rust (last 6000 chars)'; echo '```'; tail -c 6000 ci-log.txt; echo; echo '```'; } > body.md
+          {
+            echo '### CI: rust failure'
+            echo '```'
+            tail -c 5000 rust.log || true
+            echo '```'
+          } > body.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file body.md
