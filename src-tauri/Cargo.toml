@@ -47,6 +47,13 @@ librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 
+[target.'cfg(target_os = "android")'.dependencies]
+# A transitive dependency still pulls openssl-sys when cross-compiling for
+# aarch64-linux-android, and there is no prebuilt libssl for that target on the
+# runner. Force the vendored build (compiled from source with the NDK clang the
+# Tauri Android build already configures) so pkg-config is never consulted.
+openssl = { version = "0.10", features = ["vendored"] }
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
