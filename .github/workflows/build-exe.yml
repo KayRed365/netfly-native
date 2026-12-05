@@ -91,7 +91,7 @@ jobs:
             c.plugins.updater = { pubkey: process.env.TAURI_UPDATER_PUBKEY || '', endpoints };
             fs.writeFileSync(p, JSON.stringify(c, null, 2));
             console.log('updater enabled, endpoints:', endpoints);
-          "
+          " 2>&1 | tee -a exe.log
 
       - name: Build Tauri app
         shell: bash
@@ -108,7 +108,7 @@ jobs:
           mkdir -p out
           B=src-tauri/target/release/bundle
           find "$B" -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.sig' -o -name '*.zip' \) -print -exec cp {} out/ \; || true
-          ls -la out
+          ls -la out | tee -a exe.log
 
       - name: Build latest.json
         if: success() && github.ref == 'refs/heads/main'
@@ -174,6 +174,14 @@ jobs:
           for f in out/*.msi out/*-setup.exe; do [ -f "$f" ] || continue; check "$BASE/windows/$(basename "$f")"; done
           [ "$fail" = 0 ] || { echo "public URL check failed: is the bucket public?"; exit 1; }
 
+      - name: Always publish the build log as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exe-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: exe.log
+          if-no-files-found: warn
+
       - name: Post failing log to PR
         if: failure()
         shell: bash
@@ -181,7 +189,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PR="${{ github.event.pull_request.number }}"
-          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
+          if [ -z "$PR" ]; then PR="$(gh pr list --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
           {
             echo "### build-exe: Windows failure (${{ github.event_name }}, ${GITHUB_SHA::7})"
             echo '```'
@@ -193,7 +202,7 @@ jobs:
             echo '```'
           } > body.md
           cat body.md
-          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; fi
+          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; else echo "no PR to comment on"; fi
 
       - name: Upload EXE artifact
         if: success()
