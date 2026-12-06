@@ -334,18 +334,23 @@ jobs:
 
       - name: Always publish the build log as an artifact
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: apk-log-${{ github.run_id }}-${{ github.run_attempt }}
           path: apk.log
+          retention-days: 3
           if-no-files-found: warn
 
-      - name: Upload APK artifact
-        if: always() && steps.collect.outputs.has_apk == 'true'
+      - name: Upload APK artifact (best effort, quota-safe)
+        if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: netfly-android-apk
+          name: netfly-android-apk-${{ github.run_id }}
           path: out/*
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: warn
 
       - name: Post log to PR, fail the job when no APK came out
