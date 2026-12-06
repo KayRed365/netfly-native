@@ -35,6 +35,7 @@ jobs:
           echo "runner: $(uname -a)" > "$LOG"
           echo "commit: ${GITHUB_SHA::7} event: ${{ github.event_name }}" >> "$LOG"
           cat "$LOG"
+
       - uses: actions/checkout@v4
         with:
           clean: false
@@ -136,7 +137,7 @@ jobs:
               echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"
               PW="${ANDROID_KEYSTORE_PASSWORD}"
             else
-              echo "no ANDROID_KEYSTORE secret, generating a local release key"
+              echo "no ANDROID_KEYSTORE secret, generating a local key for this run"
               PW="netfly-release-key"
               keytool -genkeypair -v -keystore "$KS" -alias netfly \
                 -keyalg RSA -keysize 2048 -validity 10000 \
@@ -156,68 +157,68 @@ jobs:
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
 
-      - name: Slim down the generated Gradle project
+      - name: Restrict ABIs (safe patch, reverted if it breaks the file)
+        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
           {
-            echo "=== STEP: slim gradle ==="
-            G=src-tauri/gen/android
-            cat > "$G/app/netfly-rules.pro" <<'PRO'
-          -keep class com.netfly.** { *; }
-          -keep class ai.netfly.** { *; }
-          -keep class app.tauri.** { *; }
-          -keep class * extends app.tauri.plugin.Plugin { *; }
-          -keepclasseswithmembernames class * { native <methods>; }
-          -keep class androidx.webkit.** { *; }
-          -dontwarn app.tauri.**
-          -dontwarn com.netfly.**
-          -dontwarn ai.netfly.**
-          PRO
-            sed -i 's/^ *//' "$G/app/netfly-rules.pro"
-            python3 - <<'PY'
-          import re, pathlib
-          p = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
-          s = p.read_text()
-          if "netfly-rules.pro" not in s:
-              m = re.search(r'(create|getByName)\("release"\)\s*\{', s)
-              if m:
-                  i = m.end()
-                  s = s[:i] + ('\n            isMinifyEnabled = true'
-                               '\n            isShrinkResources = true'
-                               '\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "netfly-rules.pro")') + s[i:]
+            echo "=== STEP: abi filters ==="
+            F=src-tauri/gen/android/app/build.gradle.kts
+            cp "$F" "$F.bak"
+            python3 - "$F" <<'PY'
+          import re, sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8").read()
+          if "abiFilters" in s:
+              print("abiFilters already present, nothing to do")
+          else:
+              m = re.search(r"defaultConfig\s*\{", s)
+              if not m:
+                  print("!! defaultConfig block not found, leaving the file untouched")
               else:
-                  print("!! release buildType block not found")
-          if "abiFilters" not in s:
-              m = re.search(r'defaultConfig\s*\{', s)
-              if m:
                   i = m.end()
                   s = s[:i] + '\n        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }' + s[i:]
-          p.write_text(s)
-          print("build.gradle.kts patched")
+                  if s.count("{") == s.count("}"):
+                      open(p, "w", encoding="utf-8").write(s)
+                      print("abiFilters injected")
+                  else:
+                      print("!! unbalanced braces after patch, not writing")
           PY
-            {
-              echo ""
-              echo "android.enableR8.fullMode=false"
-              echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
-            } >> "$G/gradle.properties"
-            grep -nE 'isMinifyEnabled|abiFilters|proguardFiles' "$G/app/build.gradle.kts" || true
+            if ! python3 -c "
+          s=open('$F',encoding='utf-8').read()
+          raise SystemExit(0 if s.count('{')==s.count('}') else 1)
+          "; then
+              echo "!! patched file looks broken, restoring the original"
+              mv "$F.bak" "$F"
+            fi
+            grep -n 'abiFilters' "$F" || echo "(no abiFilters in the final file)"
           } 2>&1 | tee -a "$LOG"
 
-      - name: Build APK (release, then fall back)
+      - name: Build APK (release first, debug as a last resort)
         id: build
         continue-on-error: true
         shell: bash
         run: |
           echo "=== STEP: tauri android build ===" >> "$LOG"
           MODE=none
-          if npx tauri android build --apk --split-per-abi --target aarch64 armv7 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ]; then
-            MODE=release-split
-          elif npx tauri android build --apk --target aarch64 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ]; then
-            MODE=release-arm64
-          elif npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ]; then
-            MODE=debug-arm64
+
+          echo "--- attempt 1: release, aarch64 ---" | tee -a "$LOG"
+          npx tauri android build --apk --target aarch64 --ci 2>&1 | tee -a "$LOG"
+          [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-arm64
+
+          if [ "$MODE" = none ]; then
+            echo "--- attempt 2: release, split per abi ---" | tee -a "$LOG"
+            npx tauri android build --apk --split-per-abi --target aarch64 armv7 --ci 2>&1 | tee -a "$LOG"
+            [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-split
           fi
+
+          if [ "$MODE" = none ]; then
+            echo "--- attempt 3: debug, aarch64 ---" | tee -a "$LOG"
+            npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"
+            [ "${PIPESTATUS[0]}" = 0 ] && MODE=debug-arm64
+          fi
+
           echo "build mode: $MODE" | tee -a "$LOG"
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 
@@ -240,11 +241,12 @@ jobs:
             V="$(node -p "require('./package.json').version")"
             for f in raw/*.apk; do
               [ -f "$f" ] || continue
+              case "$f" in *-aligned.apk) continue ;; esac
               base="$(basename "$f" .apk)"
               case "$base" in
                 *arm64*|*aarch64*) abi="arm64" ;;
                 *armeabi*|*armv7*)  abi="arm32" ;;
-                *)                  abi="universal" ;;
+                *)                  abi="arm64" ;;
               esac
               aligned="raw/${base}-aligned.apk"
               zipalign -p -f 4 "$f" "$aligned" || cp "$f" "$aligned"
@@ -282,7 +284,7 @@ jobs:
               notes: 'Netfly native ' + version + ' (Android)',
               pub_date: new Date().toISOString(),
               url: base + encodeURIComponent(apk),
-              variants: files.map(f => ({ abi: f.includes('arm64') ? 'arm64-v8a' : (f.includes('arm32') ? 'armeabi-v7a' : 'universal'), url: base + encodeURIComponent(f) }))
+              variants: files.map(f => ({ abi: f.includes('arm32') ? 'armeabi-v7a' : 'arm64-v8a', url: base + encodeURIComponent(f) }))
             };
             fs.writeFileSync('out/latest-android.json', JSON.stringify(manifest, null, 2));
             console.log(JSON.stringify(manifest, null, 2));
@@ -290,6 +292,7 @@ jobs:
 
       - name: Publish to GitHub Release (mirror)
         if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -331,18 +334,23 @@ jobs:
 
       - name: Always publish the build log as an artifact
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: apk-log-${{ github.run_id }}-${{ github.run_attempt }}
           path: apk.log
+          retention-days: 3
           if-no-files-found: warn
 
-      - name: Upload APK artifact
-        if: always() && steps.collect.outputs.has_apk == 'true'
+      - name: Upload APK artifact (best effort, quota-safe)
+        if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: netfly-android-apk
+          name: netfly-android-apk-${{ github.run_id }}
           path: out/*
+          retention-days: 1
+          compression-level: 0
           if-no-files-found: warn
 
       - name: Post log to PR, fail the job when no APK came out
