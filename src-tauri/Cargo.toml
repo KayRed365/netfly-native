@@ -57,6 +57,19 @@ tauri-plugin-process = "2"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
+# The Android fallback build uses the dev profile. With full DWARF debug info
+# the native library alone weighs well over 200 MB, which is what made the
+# APK 309 MB. No debug info + stripped symbols keeps even the fallback APK
+# small. Backtraces still work through RUST_BACKTRACE function names in
+# release builds; nobody attaches a native debugger to this APK.
+[profile.dev]
+debug = false
+strip = "symbols"
+
+[profile.dev.package."*"]
+debug = false
+strip = "symbols"
+
 # Build time matters more than the last few hundred KB here: a full-LTO,
 # single-codegen-unit release build of this graph takes 40-60 minutes on a
 # windows-latest runner and never produced an installer. Thin LTO with
