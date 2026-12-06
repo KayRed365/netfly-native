@@ -1,0 +1,43 @@
+name: release-cleanup
+
+# Keeps only the newest .msi, setup .exe, .apk and .sig in the native-latest
+# release. Each build uploads files named with its own version, so without
+# this the release piles up Netfly_0.1.37_..., Netfly_0.1.39_..., etc.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+  workflow_run:
+    workflows: [ build-exe, build-apk ]
+    types: [ completed ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-cleanup
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Delete older assets of each family
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view native-latest --json assets > assets.json || { echo "no release yet"; exit 0; }
+          for pat in '\.msi$' '-setup\.exe$' '\.apk$' '\.sig$'; do
+            jq -r --arg p "$pat" '.assets[] | select(.name | test($p)) | [.createdAt, .name] | @tsv' assets.json \
+              | sort -r | tail -n +2 | cut -f2 | while read -r name; do
+                [ -n "$name" ] || continue
+                echo "deleting old asset: $name"
+                gh release delete-asset native-latest "$name" --yes
+              done
+          done
+          echo "--- remaining assets ---"
+          gh release view native-latest --json assets -q '.assets[].name'
