@@ -50,7 +50,10 @@ jobs:
           }
 
           prune_family windows '\.(msi|exe|zip)(\.sig)?$'
-          prune_family android '\.apk$'
+          # Keep the signature sidecar only for the newest APK. Older .idsig
+          # files used to remain forever because the old pattern matched only
+          # names ending in .apk.
+          prune_family android '\.apk(\.idsig)?$'
 
           echo "--- remaining ---"
           gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
