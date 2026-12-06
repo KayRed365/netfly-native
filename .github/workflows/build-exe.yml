@@ -63,7 +63,9 @@ jobs:
 
       - name: Build Tauri app
         shell: bash
-        run: npx tauri build 2>&1 | tee -a exe.log
+        run: |
+          set -o pipefail
+          npx tauri build 2>&1 | tee -a exe.log
 
       - name: Collect artifacts
         shell: bash
@@ -72,6 +74,7 @@ jobs:
           find src-tauri/target/release/bundle -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.sig' -o -name '*.zip' \) -print -exec cp {} out/ \;
           ls -la out | tee -a exe.log
           ls out/*.msi >/dev/null 2>&1 || { echo 'MSI missing'; exit 1; }
+          echo "=== collect OK ===" | tee -a exe.log
 
       - name: Build latest.json
         if: github.ref == 'refs/heads/main'
@@ -86,6 +89,14 @@ jobs:
         run: |
           gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main." --latest
           gh release upload native-latest out/* --clobber
+          V="$(node -p "require('./package.json').version")"
+          gh release view native-latest --json assets -q '.assets[].name' \
+            | grep -E '\.(msi|exe|sig)$' | grep -v "_${V}_" | while read -r name; do
+                echo "deleting stale asset: $name"
+                gh release delete-asset native-latest "$name" --yes || true
+              done
+          echo "--- assets now in the release ---"
+          gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
 
       - name: Upload to Cloudflare R2 (primary, non-blocking mirror)
         if: github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
@@ -107,19 +118,23 @@ jobs:
           BASE="${R2_PUBLIC_URL%/}"
           for u in "$BASE/latest.json" $(for f in out/*.msi out/*-setup.exe; do [ -f "$f" ] && echo "$BASE/windows/$(basename "$f")"; done); do echo "$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$u") $u"; done
 
-      - name: Upload EXE artifact
+      - name: Upload EXE artifact (best effort, quota-safe)
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: netfly-windows-exe-${{ github.run_id }}
           path: out/*
-          if-no-files-found: error
+          retention-days: 1
+          if-no-files-found: warn
 
       - name: Upload build log
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: exe-log-${{ github.run_id }}-${{ github.run_attempt }}
           path: exe.log
+          retention-days: 3
           if-no-files-found: warn
 
       - name: Post failing log to this PR only
