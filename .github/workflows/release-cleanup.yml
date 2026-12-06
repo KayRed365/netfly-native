@@ -1,10 +1,9 @@
 name: release-cleanup
 
-# Keeps only the assets of the newest version in the native-latest release.
-# Each build uploads files named with its own version (0.1.37, 0.1.39, ...),
-# so without this the release piles up duplicates. A build now publishes
-# several files per version (msi, setup.exe, arm64 + arm32 apk, .sig), so we
-# keep every asset of the highest version instead of one per family.
+# Keeps only the newest version of each platform in the native-latest release.
+# Windows and Android builds are numbered independently (run_number per
+# workflow), so pruning must be done per family: a newer Windows build must
+# never delete the Android APK, and vice versa.
 
 on:
   workflow_dispatch:
@@ -26,29 +25,32 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Delete assets of older versions
+      - name: Delete older assets, per platform
         shell: bash
         run: |
-          set -euo pipefail
-          gh release view native-latest --json assets > assets.json || { echo "no release yet"; exit 0; }
+          set -uo pipefail
+          gh release view native-latest --json assets -q '.assets[].name' > names.txt 2>/dev/null || { echo "no release yet"; exit 0; }
+          echo "--- assets ---"; cat names.txt
 
-          # Versioned binaries only: manifests (latest*.json) are overwritten in place.
-          jq -r '.assets[].name' assets.json | grep -E '\.(msi|exe|apk|sig|zip)$' > binaries.txt || true
-          echo "--- binaries in release ---"; cat binaries.txt
+          prune_family() {
+            local label="$1" pattern="$2"
+            grep -E "$pattern" names.txt > fam.txt || true
+            [ -s fam.txt ] || { echo "[$label] nothing"; return; }
+            local newest
+            newest="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' fam.txt | sort -uV | tail -n 1)"
+            echo "[$label] newest: $newest"
+            while read -r name; do
+              [ -n "$name" ] || continue
+              v="$(echo "$name" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+              if [ -n "$v" ] && [ "$v" != "$newest" ]; then
+                echo "[$label] deleting $name"
+                gh release delete-asset native-latest "$name" --yes || true
+              fi
+            done < fam.txt
+          }
 
-          # Highest 0.1.N across the family of installers.
-          newest="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' binaries.txt | sort -uV | tail -n 1 || true)"
-          [ -n "$newest" ] || { echo "no versioned asset"; exit 0; }
-          echo "newest version: $newest"
+          prune_family windows '\.(msi|exe|zip)(\.sig)?$'
+          prune_family android '\.apk$'
 
-          while read -r name; do
-            [ -n "$name" ] || continue
-            ver="$(echo "$name" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
-            if [ "$ver" != "$newest" ]; then
-              echo "deleting old asset: $name"
-              gh release delete-asset native-latest "$name" --yes
-            fi
-          done < binaries.txt
-
-          echo "--- remaining assets ---"
-          gh release view native-latest --json assets -q '.assets[].name'
+          echo "--- remaining ---"
+          gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
