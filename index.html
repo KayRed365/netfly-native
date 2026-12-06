@@ -2,11 +2,82 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#090909" />
-    <title>Netfly Native</title>
+    <title>Netfly</title>
+    <style>
+      /* Splash screen: same art direction as the PWA loading screen
+         (netfly-pwa). Inlined so it paints on the very first frame, before
+         any JS or CSS bundle is fetched: a Tauri window otherwise shows a
+         white flash for a few hundred ms. Removed by main.tsx once React
+         has mounted. */
+      #netfly-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 26px;
+        background: radial-gradient(circle at 80% 0%, #1c1810 0%, #0b0b0e 50%, #050506 100%);
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        transition: opacity 0.34s ease;
+      }
+      #netfly-splash.is-hidden { opacity: 0; pointer-events: none; }
+      .nf-splash-mark {
+        width: 112px;
+        height: 112px;
+        border-radius: 31px;
+        background: linear-gradient(135deg, #f6dda0 0%, #c9993f 100%);
+        display: grid;
+        place-content: center;
+        font-size: 64px;
+        font-weight: 900;
+        color: #1a1306;
+        letter-spacing: -0.04em;
+        box-shadow: 0 24px 70px rgba(201, 153, 63, 0.28);
+        animation: nf-pulse 1.9s ease-in-out infinite;
+      }
+      .nf-splash-word {
+        font-size: 26px;
+        font-weight: 700;
+        color: #f5f5f7;
+        letter-spacing: 0.02em;
+      }
+      .nf-splash-bar {
+        width: 178px;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.1);
+        overflow: hidden;
+      }
+      .nf-splash-bar i {
+        display: block;
+        width: 42%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #f6dda0, #c9993f);
+        animation: nf-slide 1.25s ease-in-out infinite;
+      }
+      @keyframes nf-pulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.055); }
+      }
+      @keyframes nf-slide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(345%); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .nf-splash-mark, .nf-splash-bar i { animation: none; }
+      }
+    </style>
   </head>
   <body>
+    <div id="netfly-splash">
+      <div class="nf-splash-mark">N</div>
+      <div class="nf-splash-word">Netfly</div>
+      <div class="nf-splash-bar"><i></i></div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
