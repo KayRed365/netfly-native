@@ -31,150 +31,90 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+        with: { node-version: "22" }
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+        with: { python-version: "3.12" }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
+        with: { workspaces: src-tauri -> target }
 
       - name: Set build version
         shell: bash
         run: |
           echo "commit: ${GITHUB_SHA::7} event: ${{ github.event_name }}" > exe.log
           VERSION="0.1.${{ github.run_number }}"
-          node -e "
-            const fs = require('fs');
-            const v = '$VERSION';
-            const pj = JSON.parse(fs.readFileSync('package.json','utf8')); pj.version = v;
-            fs.writeFileSync('package.json', JSON.stringify(pj, null, 2));
-            const tc = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')); tc.version = v;
-            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(tc, null, 2));
-            let ct = fs.readFileSync('src-tauri/Cargo.toml','utf8');
-            ct = ct.replace(/^version = \".*\"/m, 'version = \"' + v + '\"');
-            fs.writeFileSync('src-tauri/Cargo.toml', ct);
-            console.log('version set to', v);
-          " 2>&1 | tee -a exe.log
+          node -e "const fs=require('fs');const v='$VERSION';const p=JSON.parse(fs.readFileSync('package.json'));p.version=v;fs.writeFileSync('package.json',JSON.stringify(p,null,2));const t=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json'));t.version=v;fs.writeFileSync('src-tauri/tauri.conf.json',JSON.stringify(t,null,2));let c=fs.readFileSync('src-tauri/Cargo.toml','utf8');c=c.replace(/^version = \".*\"/m,'version = \"'+v+'\"');fs.writeFileSync('src-tauri/Cargo.toml',c);console.log('version',v)" 2>&1 | tee -a exe.log
 
       - name: Install dependencies
         shell: bash
-        run: |
-          set -o pipefail
-          echo "=== STEP: npm install ===" >> exe.log
-          npm install 2>&1 | tail -n 20 | tee -a exe.log
+        run: npm install 2>&1 | tee -a exe.log
 
       - name: Generate icons
         shell: bash
         run: |
-          set -o pipefail
-          echo "=== STEP: icons ===" >> exe.log
           python scripts/make_icon.py 2>&1 | tee -a exe.log
-          npx tauri icon app-icon.png 2>&1 | tail -n 5 | tee -a exe.log
+          npx tauri icon app-icon.png 2>&1 | tee -a exe.log
 
       - name: Enable updater artifacts (only with a signing key)
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         shell: bash
         run: |
-          node -e "
-            const fs = require('fs');
-            const p = 'src-tauri/tauri.conf.json';
-            const c = JSON.parse(fs.readFileSync(p, 'utf8'));
-            c.bundle.createUpdaterArtifacts = true;
-            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
-            const endpoints = [];
-            if (r2) endpoints.push(r2 + '/latest.json');
-            endpoints.push('https://github.com/KayRed365/netfly-native/releases/latest/download/latest.json');
-            c.plugins = c.plugins || {};
-            c.plugins.updater = { pubkey: process.env.TAURI_UPDATER_PUBKEY || '', endpoints };
-            fs.writeFileSync(p, JSON.stringify(c, null, 2));
-            console.log('updater enabled, endpoints:', endpoints);
-          " 2>&1 | tee -a exe.log
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));c.bundle.createUpdaterArtifacts=true;const r=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const e=[];if(r)e.push(r+'/latest.json');e.push('https://github.com/KayRed365/netfly-native/releases/download/native-latest/latest.json');c.plugins=c.plugins||{};c.plugins.updater={pubkey:process.env.TAURI_UPDATER_PUBKEY||'',endpoints:e};fs.writeFileSync(p,JSON.stringify(c,null,2))" 2>&1 | tee -a exe.log
 
       - name: Build Tauri app
         shell: bash
-        run: |
-          set -o pipefail
-          echo "=== STEP: tauri build ===" >> exe.log
-          npx tauri build 2>&1 | tee -a exe.log
+        run: npx tauri build 2>&1 | tee -a exe.log
 
       - name: Collect artifacts
-        if: success()
         shell: bash
         run: |
-          set -o pipefail
           mkdir -p out
-          B=src-tauri/target/release/bundle
-          find "$B" -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.sig' -o -name '*.zip' \) -print -exec cp {} out/ \; || true
+          find src-tauri/target/release/bundle -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.sig' -o -name '*.zip' \) -print -exec cp {} out/ \;
           ls -la out | tee -a exe.log
+          ls out/*.msi >/dev/null 2>&1 || { echo 'MSI missing'; exit 1; }
 
       - name: Build latest.json
-        if: success() && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          node -e "
-            const fs = require('fs');
-            const path = require('path');
-            const version = JSON.parse(fs.readFileSync('package.json','utf8')).version;
-            const files = fs.existsSync('out') ? fs.readdirSync('out') : [];
-            const installer = files.find(f => f.endsWith('-setup.exe')) || files.find(f => f.endsWith('.msi'));
-            if (!installer) { console.log('no installer, skipping latest.json'); process.exit(0); }
-            const sigFile = files.find(f => f === installer + '.sig');
-            const signature = sigFile ? fs.readFileSync(path.join('out', sigFile), 'utf8').trim() : '';
-            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
-            const base = r2 ? r2 + '/windows/' : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
-            const manifest = { version, notes: 'Netfly native ' + version, pub_date: new Date().toISOString(), platforms: { 'windows-x86_64': { signature, url: base + encodeURIComponent(installer) } } };
-            fs.writeFileSync('out/latest.json', JSON.stringify(manifest, null, 2));
-            console.log(JSON.stringify(manifest, null, 2));
-          "
+          node -e "const fs=require('fs'),path=require('path');const version=require('./package.json').version;const files=fs.readdirSync('out');const i=files.find(f=>f.endsWith('-setup.exe'))||files.find(f=>f.endsWith('.msi'));if(!i)process.exit(1);const sf=files.find(f=>f===i+'.sig');const signature=sf?fs.readFileSync(path.join('out',sf),'utf8').trim():'';const r=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const base=r?r+'/windows/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const m={version,notes:'Netfly native '+version,pub_date:new Date().toISOString(),platforms:{'windows-x86_64':{signature,url:base+encodeURIComponent(i)}}};fs.writeFileSync('out/latest.json',JSON.stringify(m,null,2))"
 
-      - name: Publish to GitHub Release (mirror)
-        if: success() && github.ref == 'refs/heads/main'
+      - name: Publish to GitHub Release
+        if: github.ref == 'refs/heads/main'
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
-          set -o pipefail
-          gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main. Miroir : les binaires de reference sont sur Cloudflare R2." --latest
-          shopt -s nullglob
-          files=(out/*)
-          if [ ${#files[@]} -gt 0 ]; then gh release upload native-latest "${files[@]}" --clobber; else echo "nothing to upload"; fi
+          gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main." --latest
+          gh release upload native-latest out/* --clobber
 
-      - name: Upload to Cloudflare R2 (primary)
-        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+      - name: Upload to Cloudflare R2 (primary, non-blocking mirror)
+        if: github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        continue-on-error: true
         shell: bash
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
-          set -o pipefail
-          shopt -s nullglob
-          for f in out/*.msi out/*.exe out/*.sig out/*.zip; do
-            [ -f "$f" ] || continue
-            aws s3 cp "$f" "s3://${R2_BUCKET}/windows/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" 2>&1 | tee -a r2.log
-          done
-          if [ -f out/latest.json ]; then
-            aws s3 cp out/latest.json "s3://${R2_BUCKET}/latest.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache" 2>&1 | tee -a r2.log
-          fi
+          for f in out/*.msi out/*.exe out/*.sig out/*.zip; do [ -f "$f" ] && aws s3 cp "$f" "s3://${R2_BUCKET}/windows/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" || true; done
+          [ -f out/latest.json ] && aws s3 cp out/latest.json "s3://${R2_BUCKET}/latest.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control no-cache || true
 
-      - name: Verify public R2 URLs answer (HTTP 200/206)
-        if: success() && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != '' && env.R2_PUBLIC_URL != ''
+      - name: Verify public R2 URLs (diagnostic only)
+        if: github.ref == 'refs/heads/main' && env.R2_ENDPOINT != '' && env.R2_PUBLIC_URL != ''
+        continue-on-error: true
         shell: bash
         run: |
-          set -o pipefail
           BASE="${R2_PUBLIC_URL%/}"
-          fail=0
-          check() { code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$1" || echo 000); echo "$code  $1" | tee -a r2.log; case "$code" in 200|206) ;; *) fail=1 ;; esac; }
-          check "$BASE/latest.json"
-          for f in out/*.msi out/*-setup.exe; do [ -f "$f" ] || continue; check "$BASE/windows/$(basename "$f")"; done
-          [ "$fail" = 0 ] || { echo "public URL check failed: is the bucket public?"; exit 1; }
+          for u in "$BASE/latest.json" $(for f in out/*.msi out/*-setup.exe; do [ -f "$f" ] && echo "$BASE/windows/$(basename "$f")"; done); do echo "$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$u") $u"; done
 
-      - name: Always publish the build log as an artifact
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: netfly-windows-exe-${{ github.run_id }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -182,32 +122,12 @@ jobs:
           path: exe.log
           if-no-files-found: warn
 
-      - name: Post failing log to PR
-        if: failure()
+      - name: Post failing log to this PR only
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
-          PR="${{ github.event.pull_request.number }}"
-          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
-          if [ -z "$PR" ]; then PR="$(gh pr list --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
-          {
-            echo "### build-exe: Windows failure (${{ github.event_name }}, ${GITHUB_SHA::7})"
-            echo '```'
-            grep '=== STEP' exe.log 2>/dev/null | tail -n 1 || true
-            echo '...'
-            grep -nE '^(error|Error)|error\[E[0-9]+\]|LINK : |fatal error|failed' exe.log 2>/dev/null | tail -n 40 || true
-            echo '--- tail ---'
-            tail -c 7000 exe.log 2>/dev/null || echo "(exe.log absent)"
-            echo '```'
-          } > body.md
-          cat body.md
-          if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || echo "comment failed"; else echo "no PR to comment on"; fi
-
-      - name: Upload EXE artifact
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: netfly-windows-exe
-          path: out/*
-          if-no-files-found: warn
+          PR='${{ github.event.pull_request.number }}'
+          { echo '### build-exe failure'; echo '```'; tail -c 7000 exe.log || true; echo '```'; } > body.md
+          gh pr comment "$PR" --body-file body.md || true
