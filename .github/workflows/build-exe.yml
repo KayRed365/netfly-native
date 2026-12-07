@@ -49,9 +49,17 @@ jobs:
         shell: bash
         run: npm install 2>&1 | tee -a exe.log
 
-      - name: Generate icons
+      - name: Generate icons from the official Netfly logo
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
+          bash scripts/fetch_official_logo.sh 2>&1 | tee -a exe.log
+          if [ -s netfly-logo.svg ]; then
+            echo "icons: tauri icon netfly-logo.svg (official logo)" | tee -a exe.log
+            npx tauri icon netfly-logo.svg 2>&1 | tee -a exe.log && exit 0
+            echo "icons: tauri icon on SVG failed, trying raster fallback" | tee -a exe.log
+          fi
           python scripts/make_icon.py 2>&1 | tee -a exe.log
           npx tauri icon app-icon.png 2>&1 | tee -a exe.log
 
@@ -72,6 +80,7 @@ jobs:
         run: |
           mkdir -p out
           find src-tauri/target/release/bundle -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.sig' -o -name '*.zip' \) -print -exec cp {} out/ \;
+          [ -f src-tauri/icons/128x128.png ] && cp src-tauri/icons/128x128.png out/netfly-icon-preview.png || true
           ls -la out | tee -a exe.log
           ls out/*.msi >/dev/null 2>&1 || { echo 'MSI missing'; exit 1; }
           echo "=== collect OK ===" | tee -a exe.log
