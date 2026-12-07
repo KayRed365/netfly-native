@@ -12,7 +12,9 @@
 //!               byte-range HTTP stream for sequential playback.
 //! - `player`    Launches the platform video backend (mpv on desktop; the
 //!               Android side is a Kotlin Tauri plugin, see
-//!               android/app/.../PlayerPlugin.kt).
+//!               android/app/.../PlayerPlugin.kt). `play_with_audio` muxes a
+//!               separate audio track onto the video at playback time (4K VO
+//!               torrent + extracted VF track), without re-encoding anything.
 
 mod jvm_bridge;
 mod player;
@@ -130,6 +132,7 @@ pub fn run() {
             torrent::torrent_add,
             torrent::torrent_stream_url,
             player::mpv_play,
+            player::play_with_audio,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Netfly native application");
