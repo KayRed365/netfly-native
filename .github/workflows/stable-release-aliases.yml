@@ -1,0 +1,59 @@
+name: stable-release-aliases
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [ build-exe, build-apk ]
+    types: [ completed ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stable-release-aliases
+  cancel-in-progress: false
+
+jobs:
+  aliases:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download current versioned assets and publish stable aliases
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p current aliases
+          gh release download native-latest --dir current
+
+          newest() {
+            find current -maxdepth 1 -type f -printf '%f\n' \
+              | grep -E "$1" \
+              | sort -V \
+              | tail -n 1
+          }
+
+          MSI="$(newest '^Netfly_[0-9]+\.[0-9]+\.[0-9]+_x64_en-US\.msi$' || true)"
+          EXE="$(newest '^Netfly_[0-9]+\.[0-9]+\.[0-9]+_x64-setup\.exe$' || true)"
+          APK="$(newest '^netfly_[0-9]+\.[0-9]+\.[0-9]+_arm64\.apk$' || true)"
+
+          if [ -n "$MSI" ]; then
+            cp "current/$MSI" aliases/Netfly-latest-x64.msi
+            [ -f "current/$MSI.sig" ] && cp "current/$MSI.sig" aliases/Netfly-latest-x64.msi.sig
+          fi
+          if [ -n "$EXE" ]; then
+            cp "current/$EXE" aliases/Netfly-latest-x64-setup.exe
+            [ -f "current/$EXE.sig" ] && cp "current/$EXE.sig" aliases/Netfly-latest-x64-setup.exe.sig
+          fi
+          if [ -n "$APK" ]; then
+            cp "current/$APK" aliases/netfly-latest-arm64.apk
+            [ -f "current/$APK.idsig" ] && cp "current/$APK.idsig" aliases/netfly-latest-arm64.apk.idsig
+          fi
+
+          test -f aliases/Netfly-latest-x64.msi
+          test -f aliases/netfly-latest-arm64.apk
+          gh release upload native-latest aliases/* --clobber
+
+          echo '--- stable aliases ---'
+          gh release view native-latest --json assets -q '.assets[] | select(.name | contains("latest")) | "\(.name)  \(.size)  \(.url)"'
