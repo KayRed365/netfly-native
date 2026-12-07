@@ -1,8 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "default",
-  "description": "Capabilities for the main Netfly window",
+  "description": "Capabilities for the main Netfly window (local + PWA distante Railway)",
   "windows": ["main"],
+  "remote": {
+    "urls": [
+      "https://netfly-pwa-temp-production.up.railway.app/*",
+      "https://netfly-pwa-temp-production.up.railway.app"
+    ]
+  },
   "permissions": [
     "core:default",
     "core:window:allow-close",
