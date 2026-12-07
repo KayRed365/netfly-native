@@ -116,22 +116,6 @@ jobs:
           echo "=== STEP: npm install ===" >> "$LOG"
           npm install 2>&1 | tail -n 30 | tee -a "$LOG"
 
-      - name: Generate icons from the official Netfly logo
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
-        run: |
-          set -o pipefail
-          echo "=== STEP: icons ===" >> "$LOG"
-          bash scripts/fetch_official_logo.sh 2>&1 | tee -a "$LOG"
-          if [ -s netfly-logo.svg ]; then
-            echo "icons: tauri icon netfly-logo.svg (official logo)" | tee -a "$LOG"
-            npx tauri icon netfly-logo.svg 2>&1 | tail -n 12 | tee -a "$LOG" && exit 0
-            echo "icons: tauri icon on SVG failed, trying raster fallback" | tee -a "$LOG"
-          fi
-          python3 scripts/make_icon.py 2>&1 | tee -a "$LOG"
-          npx tauri icon app-icon.png 2>&1 | tail -n 8 | tee -a "$LOG"
-
       - name: Prepare signing keystore
         shell: bash
         run: |
@@ -141,11 +125,11 @@ jobs:
             mkdir -p "$HOME/.netfly"
             KS="$HOME/.netfly/netfly.keystore"
             if [ -n "${ANDROID_KEYSTORE:-}" ]; then
-              echo "using ANDROID_KEYSTORE secret"
+              echo "using ANDROID_KEYSTORE secret (fixed signature)"
               echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"
               PW="${ANDROID_KEYSTORE_PASSWORD}"
             else
-              echo "no ANDROID_KEYSTORE secret, generating a local key for this run"
+              echo "!! no ANDROID_KEYSTORE secret, generating a throwaway key"
               PW="netfly-release-key"
               keytool -genkeypair -v -keystore "$KS" -alias netfly \
                 -keyalg RSA -keysize 2048 -validity 10000 \
@@ -164,6 +148,36 @@ jobs:
           echo "=== STEP: android init ===" >> "$LOG"
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
+
+      # IMPORTANT: icons must be generated AFTER `tauri android init`.
+      # init recreates src-tauri/gen/android with Tauri's default launcher icons,
+      # which is why the phone showed a generic icon instead of the Netfly logo.
+      - name: Generate icons from the official Netfly logo (after init)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+        run: |
+          set -o pipefail
+          {
+            echo "=== STEP: icons (post-init) ==="
+            bash scripts/fetch_official_logo.sh
+            if [ ! -s netfly-logo.svg ]; then
+              echo "!! official logo not fetched, cannot brand the APK"
+              exit 1
+            fi
+            npx tauri icon netfly-logo.svg
+            RES=src-tauri/gen/android/app/src/main/res
+            # Belt and braces: copy Tauri's android output into every mipmap folder
+            if [ -d src-tauri/icons/android ]; then
+              cp -r src-tauri/icons/android/* "$RES"/ || true
+            fi
+            # Remove adaptive-icon XMLs that would point at the default foreground
+            find "$RES" -path '*mipmap-anydpi*' -name 'ic_launcher*.xml' -print -delete || true
+            echo "--- launcher icons now in the APK project ---"
+            find "$RES" -name 'ic_launcher*' | sort
+            sha256sum "$RES"/mipmap-xxxhdpi/ic_launcher.png src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png 2>/dev/null || true
+            cp "$RES"/mipmap-xxxhdpi/ic_launcher.png android-launcher-preview.png 2>/dev/null || true
+          } 2>&1 | tee -a "$LOG"
 
       - name: Restrict ABIs (safe patch, reverted if it breaks the file)
         continue-on-error: true
@@ -262,16 +276,21 @@ jobs:
               if apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly \
                    --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" \
                    --out "$target" "$aligned"; then
-                apksigner verify "$target" && echo "signed: $target"
+                apksigner verify --print-certs "$target" | grep -E 'SHA-256|DN' && echo "signed: $target"
               else
                 echo "!! apksigner failed on $f, keeping the build's own signature"
                 cp "$f" "$target"
               fi
             done
+            # stable alias, never changes name between builds
+            first="$(ls out/*_arm64.apk 2>/dev/null | head -n1)"
+            [ -n "$first" ] && cp "$first" out/netfly-latest-arm64.apk
+            [ -f android-launcher-preview.png ] && cp android-launcher-preview.png out/
+            rm -f out/*.idsig
             echo "--- final sizes ---"
             for f in out/*.apk; do
               sz=$(stat -c%s "$f"); mb=$(( sz / 1024 / 1024 ))
-              if [ "$mb" -le 60 ]; then echo "$f : ${mb} MB (under 60 MB)"; else echo "$f : ${mb} MB !! over 60 MB"; fi
+              echo "$f : ${mb} MB"
             done
             echo "has_apk=true" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee -a "$LOG"
@@ -283,7 +302,7 @@ jobs:
           node -e "
             const fs = require('fs');
             const version = JSON.parse(fs.readFileSync('package.json','utf8')).version;
-            const files = fs.readdirSync('out').filter(f => f.endsWith('.apk'));
+            const files = fs.readdirSync('out').filter(f => f.endsWith('.apk') && !f.includes('latest'));
             const apk = files.find(f => f.includes('arm64')) || files[0];
             const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
             const base = r2 ? r2 + '/android/' : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
@@ -310,7 +329,7 @@ jobs:
           gh release upload native-latest out/* --clobber
           V="$(node -p "require('./package.json').version")"
           gh release view native-latest --json assets -q '.assets[].name' \
-            | grep -E '\.apk$' | grep -v "_${V}_" | while read -r name; do
+            | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do
                 echo "deleting stale asset: $name"
                 gh release delete-asset native-latest "$name" --yes || true
               done
@@ -333,12 +352,6 @@ jobs:
             aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive
           done
           [ -f out/latest-android.json ] && aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache"
-          if [ -n "${R2_PUBLIC_URL:-}" ]; then
-            BASE="${R2_PUBLIC_URL%/}"
-            for u in "$BASE/latest-android.json" $(for f in out/*.apk; do echo "$BASE/android/$(basename "$f")"; done); do
-              echo "$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$u")  $u"
-            done
-          fi
 
       - name: Always publish the build log as an artifact
         if: always()
@@ -350,17 +363,6 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
 
-      - name: Upload APK artifact (best effort, quota-safe)
-        if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: netfly-android-apk-${{ github.run_id }}
-          path: out/*
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: warn
-
       - name: Post log to PR, fail the job when no APK came out
         if: always() && steps.collect.outputs.has_apk != 'true'
         shell: bash
@@ -368,11 +370,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PR="${{ github.event.pull_request.number }}"
-          if [ -z "$PR" ]; then PR="$(gh pr list --head "${GITHUB_REF_NAME}" --state open --json number -q '.[0].number' 2>/dev/null || true)"; fi
           {
             echo "### build-apk: no APK produced (${{ github.event_name }}, ${GITHUB_SHA::7})"
             echo '```'
-            grep -nE 'error|FAILURE|What went wrong|R8|Execution failed' "$LOG" | tail -n 40 || true
+            grep -nE 'error|FAILURE|What went wrong|Execution failed' "$LOG" | tail -n 40 || true
             echo '--- tail ---'
             tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"
             echo '```'
