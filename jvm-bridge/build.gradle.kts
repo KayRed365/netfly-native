@@ -12,18 +12,24 @@ java {
     }
 }
 
+// Without a repository Gradle cannot resolve Gson, and the build dies before
+// compiling a single class. dex2jvm itself is a local file (built from source
+// in CI by scripts/build_jvm_bridge.sh), so it needs no repository.
+repositories {
+    mavenCentral()
+}
+
 application {
     mainClass = "ai.netfly.bridge.NetflyBridge"
 }
 
 dependencies {
-    // dex2jvm fat-jar must be built first and placed at libs/dex2jvm.jar
-    // (`./build.sh` from kksimp/dex2jvm).
+    // dex2jvm fat-jar is built from kksimp/dex2jvm sources by
+    // scripts/build_jvm_bridge.sh and copied to libs/dex2jvm.jar.
     // The jar has zero external dependencies: it ships everything it needs.
     implementation(files("libs/dex2jvm.jar"))
 
-    // JSON parsing for the stdio protocol. We use a minimal dependency so the
-    // fat-jar that GitHub CI bundles stays small (<10 MB before dex2jvm).
+    // JSON parsing for the stdio protocol.
     implementation("com.google.code.gson:gson:2.11.0")
 }
 
@@ -31,10 +37,12 @@ dependencies {
 tasks.jar {
     archiveFileName = "jvm-bridge.jar"
     manifest { attributes["Main-Class"] = "ai.netfly.bridge.NetflyBridge" }
-    duplicatesStrategy = DuplicatesStrategy.WARN
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
     from(configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) })
 }
 
 tasks.compileJava {
     options.release = 21
+    options.encoding = "UTF-8"
 }
