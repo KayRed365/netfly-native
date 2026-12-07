@@ -1,6 +1,8 @@
 name: Cross-repo cleanup
 on:
   workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/cross-repo-cleanup.yml']
   push:
     branches: [chore/cross-repo-cleanup]
 
