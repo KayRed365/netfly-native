@@ -5,10 +5,12 @@ plugins {
 
 android {
     namespace = "ai.netfly.player"
-    compileSdk = 34
+    // :tauri-android requires compileSdk >= 36 (CI log, AAR metadata check).
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24
+        consumerProguardFiles("proguard-rules.pro")
     }
 
     compileOptions {
