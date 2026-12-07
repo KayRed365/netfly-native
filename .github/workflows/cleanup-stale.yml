@@ -1,0 +1,35 @@
+name: Cleanup stale PRs and branches
+on:
+  workflow_dispatch:
+  push:
+    branches: [chore/close-stale]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close stale PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for pr in 6; do
+            gh pr close "$pr" -R "$GITHUB_REPOSITORY" -c "Obsolete, superseded by later merged work. Closing for cleanup." || true
+          done
+      - name: Delete dead branches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for b in \
+            feat/android-exoplayer feat/generate-secrets feat/logo-splash-slim-apk \
+            feat/native-audio-mux feat/native-skeleton feat/torrent-http-stream \
+            feat/wire-netfly-catalog fix/android-release-artifacts fix/android-release-publish \
+            fix/apk-release-signing-slim fix/apk-strip-and-catalog fix/apk-workflow-yaml \
+            fix/exe-launch-icon-release-cleanup fix/exe-publish-robust fix/native-builds-green \
+            fix/official-logo fix/release-cleanup-idsig fix/release-per-platform-green \
+            fix/windows-exe-diagnostics ci/run-generate-secrets feat/generate-secrets; do
+            git push origin --delete "$b" || true
+          done
