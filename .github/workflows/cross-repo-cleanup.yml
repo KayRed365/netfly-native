@@ -4,7 +4,8 @@ on:
   pull_request:
     paths: ['.github/workflows/cross-repo-cleanup.yml']
   push:
-    branches: [chore/cross-repo-cleanup]
+    branches: [main, chore/cross-repo-cleanup]
+    paths: ['.github/workflows/cross-repo-cleanup.yml']
 
 permissions:
   contents: read
