@@ -6,17 +6,17 @@ import io.github.kksimp.dex2jvm.DexConverter;
 
 import java.io.*;
 import java.lang.reflect.Method;
-import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
  * PluginLoader converts a `.cs3` archive to JVM class bytes via dex2jvm and
- * loads the requested class into an isolated URLClassLoader.
+ * loads the requested class into an isolated class loader.
  *
  * <p>Conversion: a .cs3 is a ZIP; we extract every {@code classes*.dex} entry,
  * open a dex2jvm {@link DexConverter.Session}, and delegate class loading to
@@ -27,7 +27,7 @@ import java.util.zip.ZipFile;
  * <p>Caching: we keep one {@link DexConverter.Session} per .cs3 path, keyed
  * by the file's last-modified time. A re-downloaded plugin automatically gets
  * a fresh session. Sessions are cheap to query (a few hundred ns per class)
- * but cost ~0.5–5 s to open depending on DEX size, so the first call after
+ * but cost ~0.5-5 s to open depending on DEX size, so the first call after
  * install pays that cost and subsequent calls are free.
  */
 public final class PluginLoader {
@@ -36,8 +36,20 @@ public final class PluginLoader {
     private static final Map<String, Entry> SESSIONS = new ConcurrentHashMap<>();
     private static final Gson GSON = new Gson();
 
+    /**
+     * Secondary dex entries in a .cs3 ZIP.
+     *
+     * <p>Written as a compiled Pattern rather than an inline String.matches
+     * argument on purpose: the inline form previously read
+     * {@code "classes[0-9]+\.dex"}, and {@code \.} is not a legal escape in a
+     * Java string literal, so javac refused the file outright. A constant
+     * keeps the double backslash in one reviewable place and compiles the
+     * pattern once instead of once per ZIP entry.
+     */
+    private static final Pattern SECONDARY_DEX = Pattern.compile("classes[0-9]+\\.dex");
+
     // The Android mocks live in this loader's classpath; every plugin's
-    // URLClassLoader delegates to it, so there is exactly one copy of each
+    // class loader delegates to it, so there is exactly one copy of each
     // mock object across all loaded plugins.
     private static final ClassLoader PARENT_LOADER = PluginLoader.class.getClassLoader();
 
@@ -156,9 +168,12 @@ public final class PluginLoader {
             java.util.Enumeration<? extends ZipEntry> entries = zf.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
+                if (entry.isDirectory()) continue;
                 String name = entry.getName();
-                if ((name.equals("classes.dex") || name.matches("classes[0-9]+\.dex")) && !entry.isDirectory()) {
-                    dexes.add(zf.getInputStream(entry).readAllBytes());
+                if (name.equals("classes.dex") || SECONDARY_DEX.matcher(name).matches()) {
+                    try (InputStream in = zf.getInputStream(entry)) {
+                        dexes.add(in.readAllBytes());
+                    }
                 }
             }
         } catch (IOException e) {
