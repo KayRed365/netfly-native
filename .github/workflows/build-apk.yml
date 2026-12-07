@@ -116,13 +116,21 @@ jobs:
           echo "=== STEP: npm install ===" >> "$LOG"
           npm install 2>&1 | tail -n 30 | tee -a "$LOG"
 
-      - name: Generate icons
+      - name: Generate icons from the official Netfly logo
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
           set -o pipefail
           echo "=== STEP: icons ===" >> "$LOG"
+          bash scripts/fetch_official_logo.sh 2>&1 | tee -a "$LOG"
+          if [ -s netfly-logo.svg ]; then
+            echo "icons: tauri icon netfly-logo.svg (official logo)" | tee -a "$LOG"
+            npx tauri icon netfly-logo.svg 2>&1 | tail -n 12 | tee -a "$LOG" && exit 0
+            echo "icons: tauri icon on SVG failed, trying raster fallback" | tee -a "$LOG"
+          fi
           python3 scripts/make_icon.py 2>&1 | tee -a "$LOG"
-          npx tauri icon app-icon.png 2>&1 | tail -n 5 | tee -a "$LOG"
+          npx tauri icon app-icon.png 2>&1 | tail -n 8 | tee -a "$LOG"
 
       - name: Prepare signing keystore
         shell: bash
