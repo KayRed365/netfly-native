@@ -12,14 +12,15 @@
 //!    ExoPlayer and `<video>` can scrub. librqbit prioritises the pieces that
 //!    the reader actually needs instead of downloading front-to-back.
 //!
-//! No extra crate: the server is hand-rolled on tokio to keep the Android
-//! dependency graph small and openssl-free.
+//! librqbit 9.1: `ManagedTorrentHandle` is crate-private, it is an
+//! `Arc<ManagedTorrent>`. `ManagedTorrent::stream` is async and already waits
+//! for the torrent to be initialised (metadata + file check).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrentHandle, Session, SessionOptions};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions};
 use serde::Serialize;
 use tauri::State;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -28,7 +29,8 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::AppState;
 
-type Handles = Arc<AsyncMutex<HashMap<String, ManagedTorrentHandle>>>;
+type TorrentHandle = Arc<ManagedTorrent>;
+type Handles = Arc<AsyncMutex<HashMap<String, TorrentHandle>>>;
 
 pub struct TorrentEngine {
     pub session: Arc<Session>,
@@ -86,7 +88,7 @@ pub async fn torrent_add(state: State<'_, AppState>, source: String) -> Result<T
     let (session, download_dir, port, handles) = ensure_engine(&state.torrents).await?;
 
     let add = if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
-        AddTorrent::from_url(&source)
+        AddTorrent::from_url(source.clone())
     } else {
         let bytes = std::fs::read(&source).map_err(|e| format!("cannot read {source}: {e}"))?;
         AddTorrent::from_bytes(bytes)
@@ -105,12 +107,13 @@ pub async fn torrent_add(state: State<'_, AppState>, source: String) -> Result<T
         }
     };
     let id = id.to_string();
+    let name = handle.name();
     handles.lock().await.insert(id.clone(), handle);
 
     Ok(TorrentLaunch {
         stream_url: format!("http://127.0.0.1:{port}/torrents/{id}/stream/0"),
         id,
-        name: None,
+        name,
         output_dir: download_dir.to_string_lossy().to_string(),
         already_managed,
     })
@@ -224,28 +227,22 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
         return Ok(());
     };
 
-    let handle = { handles.lock().await.get(&id).cloned() };
+    let handle: Option<TorrentHandle> = { handles.lock().await.get(&id).cloned() };
     let Some(handle) = handle else {
         reply(&mut sock, "404 Not Found").await?;
         return Ok(());
     };
 
-    // Metadata may still be arriving from peers on a fresh magnet.
-    if let Err(e) = handle.wait_until_initialized().await {
-        tracing::warn!("torrent {id} not initialised: {e:#}");
-        reply(&mut sock, "503 Service Unavailable").await?;
-        return Ok(());
-    }
-
-    let mut stream = match handle.clone().stream(file_index) {
+    // `stream` waits for metadata + initial check on a fresh magnet.
+    let mut stream = match handle.clone().stream(file_index).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("stream({file_index}) failed: {e:#}");
-            reply(&mut sock, "404 Not Found").await?;
+            reply(&mut sock, "503 Service Unavailable").await?;
             return Ok(());
         }
     };
-    let len = stream.len();
+    let len: u64 = stream.len();
     let name = format!("file{file_index}");
     let mime = mime_for(&name);
 
