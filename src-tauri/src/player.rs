@@ -11,6 +11,8 @@
 
 use std::process::Command;
 
+use serde::Deserialize;
+
 fn resolve_mpv_binary() -> std::path::PathBuf {
     let bundled = std::env::current_exe()
         .ok()
@@ -27,14 +29,74 @@ fn resolve_mpv_binary() -> std::path::PathBuf {
 
 #[tauri::command]
 pub fn mpv_play(url: String, audio_url: Option<String>) -> Result<(), String> {
+    play_with_audio(PlayRequest { url, audio_url, audio_delay_ms: None, subtitle_url: None, title: None })
+}
+
+/// A playback request that can mix three independent inputs: a video source
+/// (torrent stream URL, HLS, local file), an external audio track, and an
+/// external subtitle file. This is the "4K VO torrent + extracted VF audio"
+/// case: mpv muxes them at playback time, nothing is re-encoded.
+#[derive(Debug, Deserialize)]
+pub struct PlayRequest {
+    pub url: String,
+    #[serde(default)]
+    pub audio_url: Option<String>,
+    /// Lip-sync correction in milliseconds; positive delays the audio.
+    #[serde(default)]
+    pub audio_delay_ms: Option<i64>,
+    #[serde(default)]
+    pub subtitle_url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// Reject anything that is not a plain http(s) URL or an existing local path,
+/// and anything that looks like an mpv option, so a crafted "url" cannot turn
+/// into an extra command-line flag.
+fn safe_input(value: &str) -> Result<String, String> {
+    let v = value.trim();
+    if v.is_empty() || v.starts_with('-') {
+        return Err(format!("invalid media input: {value}"));
+    }
+    if v.starts_with("http://") || v.starts_with("https://") || v.starts_with("file://") {
+        return Ok(v.to_string());
+    }
+    let p = std::path::Path::new(v);
+    if p.is_absolute() && p.exists() {
+        return Ok(v.to_string());
+    }
+    Err(format!("invalid media input: {value}"))
+}
+
+#[tauri::command]
+pub fn play_with_audio(req: PlayRequest) -> Result<(), String> {
     if cfg!(target_os = "android") {
-        return Err("mpv_play is a desktop-only command; Android uses PlayerPlugin.kt + ExoPlayer".into());
+        return Err("play_with_audio is desktop-only; Android uses PlayerPlugin.kt + ExoPlayer".into());
     }
 
+    let video = safe_input(&req.url)?;
     let mut cmd = Command::new(resolve_mpv_binary());
-    cmd.arg(&url).arg("--force-window=yes").arg("--hwdec=auto-safe");
-    if let Some(audio) = audio_url {
+    cmd.arg(&video).arg("--force-window=yes").arg("--hwdec=auto-safe");
+
+    if let Some(a) = req.audio_url.as_deref() {
+        let audio = safe_input(a)?;
         cmd.arg(format!("--audio-file={audio}"));
+        // Make the external track the one that plays, not the embedded VO.
+        cmd.arg("--aid=2");
+    }
+    if let Some(ms) = req.audio_delay_ms {
+        let ms = ms.clamp(-30_000, 30_000);
+        cmd.arg(format!("--audio-delay={:.3}", ms as f64 / 1000.0));
+    }
+    if let Some(s) = req.subtitle_url.as_deref() {
+        let sub = safe_input(s)?;
+        cmd.arg(format!("--sub-file={sub}"));
+    }
+    if let Some(t) = req.title.as_deref() {
+        let clean: String = t.chars().filter(|c| !c.is_control()).take(120).collect();
+        if !clean.is_empty() {
+            cmd.arg(format!("--force-media-title={clean}"));
+        }
     }
 
     cmd.spawn()
