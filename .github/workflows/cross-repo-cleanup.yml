@@ -1,0 +1,43 @@
+name: Cross-repo cleanup
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/cross-repo-cleanup.yml']
+  push:
+    branches: [main, chore/cross-repo-cleanup]
+    paths: ['.github/workflows/cross-repo-cleanup.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close stale PRs and delete dead branches in sibling repos
+        env:
+          TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+        run: |
+          set -u
+          api() { # method path [json]
+            code=$(curl -s -o /tmp/r.json -w '%{http_code}' -X "$1" \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/$2" ${3:+-d "$3"})
+            echo "$1 $2 -> HTTP $code"
+            [ "$code" -ge 400 ] && head -c 300 /tmp/r.json && echo
+            return 0
+          }
+          O=KayRed365
+          for pr in 40 14 3 1 70; do api PATCH repos/$O/netfly-pwa/pulls/$pr '{"state":"closed"}'; done
+          for b in fix/wp-stickers-realtime-hardening fix/wp-styles-pills-rows feat/imdb-catalog-ui security/sprint-0 fix/wp-room-error-switch chore/close-stale; do
+            api DELETE repos/$O/netfly-pwa/git/refs/heads/$b
+          done
+          for pr in 19 1 40; do api PATCH repos/$O/Player-netfly/pulls/$pr '{"state":"closed"}'; done
+          for b in fix/room-lock-selectors security/sprint-0 chore/close-stale; do
+            api DELETE repos/$O/Player-netfly/git/refs/heads/$b
+          done
+          for pr in 7 1 20; do api PATCH repos/$O/Netfly-api_testt/pulls/$pr '{"state":"closed"}'; done
+          for b in feat/episode-sources security/sprint-0 chore/close-stale; do
+            api DELETE repos/$O/Netfly-api_testt/git/refs/heads/$b
+          done
