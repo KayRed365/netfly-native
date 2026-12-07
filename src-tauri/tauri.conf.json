@@ -14,7 +14,7 @@
     "windows": [
       {
         "title": "Netfly",
-        "url": "https://netfly-pwa-temp-production.up.railway.app/",
+        "url": "https://netfly-pwa-temp-production.up.railway.app/?native=1",
         "width": 1280,
         "height": 800,
         "minWidth": 960,
