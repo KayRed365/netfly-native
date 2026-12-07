@@ -11,10 +11,10 @@
 //! - `torrent`   librqbit session wrapper: add a torrent/magnet, expose a
 //!               byte-range HTTP stream for sequential playback.
 //! - `player`    Launches the platform video backend (mpv on desktop; the
-//!               Android side is a Kotlin Tauri plugin, see
-//!               android/app/.../PlayerPlugin.kt). `play_with_audio` muxes a
-//!               separate audio track onto the video at playback time (4K VO
-//!               torrent + extracted VF track), without re-encoding anything.
+//!               Android side is the `netflyplayer` Kotlin Tauri plugin).
+//!               Both paths can mix a separate audio track onto the video at
+//!               playback time (4K VO torrent + extracted VF), without
+//!               re-encoding anything.
 
 mod jvm_bridge;
 mod player;
@@ -44,25 +44,15 @@ fn native_platform() -> &'static str {
     }
 }
 
-/// Version baked in at compile time. The Android OTA check compares this to
-/// the `version` field of latest-android.json; the desktop updater uses the
-/// plugin instead and never reads this.
 #[tauri::command]
 fn native_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// The release build is a Windows GUI app (`windows_subsystem = "windows"`),
-/// so a panic at startup is invisible: the process just disappears. Write the
-/// panic and a backtrace to %TEMP%\netfly-crash.log so a silent failure can be
-/// diagnosed instead of guessed.
 fn install_crash_log() {
     std::panic::set_hook(Box::new(|info| {
         let path = std::env::temp_dir().join("netfly-crash.log");
-        let body = format!(
-            "{info}\n\n{}",
-            std::backtrace::Backtrace::force_capture()
-        );
+        let body = format!("{info}\n\n{}", std::backtrace::Backtrace::force_capture());
         let _ = std::fs::write(path, body);
     }));
 }
@@ -84,8 +74,13 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init());
 
-    // Relaunch after an update is desktop-only. On Android these crates are
-    // not even compiled in (see the target-gated section of Cargo.toml).
+    // Android-only ExoPlayer bridge. The dependency itself is target-gated in
+    // Cargo.toml, so no Kotlin/media3 code reaches Windows or Linux builds.
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(tauri_plugin_netflyplayer::init());
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         builder = builder.plugin(tauri_plugin_process::init());
@@ -93,12 +88,6 @@ pub fn run() {
 
     builder
         .setup(|app| {
-            // The updater plugin REQUIRES a `plugins.updater` block (pubkey +
-            // endpoints) in tauri.conf.json. The CI only injects it when the
-            // signing secrets exist. Registering the plugin without that block
-            // makes setup fail and the app exits right after launch with no
-            // window. So register it only when it is configured; the frontend
-            // already swallows a failed update check.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 if app.config().plugins.0.contains_key("updater") {
@@ -109,10 +98,7 @@ pub fn run() {
                 }
             }
 
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .expect("app data dir must resolve");
+            let data_dir = app.path().app_data_dir().expect("app data dir must resolve");
             std::fs::create_dir_all(&data_dir).ok();
 
             app.manage(AppState {
