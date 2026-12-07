@@ -1,29 +1,40 @@
 //! P2P engine built on `librqbit` (pure Rust, no libtorrent/C++ dependency).
 //!
-//! A torrent is added once per app session and files are served for sequential
-//! playback: mpv/ExoPlayer open an HTTP URL and read it with byte-range
-//! requests, while librqbit prioritises the pieces that range actually needs
-//! instead of downloading the torrent front-to-back.
+//! Flow:
+//! 1. `torrent_add` adds a magnet / .torrent URL / local .torrent to a single
+//!    librqbit session and remembers the handle under its id.
+//! 2. The first time the engine starts, a tiny HTTP/1.1 server is bound on
+//!    127.0.0.1 (random free port). It is loopback only, never exposed.
+//! 3. `torrent_stream_url(id, file)` returns
+//!    `http://127.0.0.1:<port>/torrents/<id>/stream/<file>`.
+//! 4. A GET on that URL opens `ManagedTorrent::stream(file)` (AsyncRead +
+//!    AsyncSeek). A `Range` header seeks the stream and answers 206, so mpv,
+//!    ExoPlayer and `<video>` can scrub. librqbit prioritises the pieces that
+//!    the reader actually needs instead of downloading front-to-back.
 //!
-//! API shape verified against librqbit 9.1 (CI compile):
-//! `session.add_torrent(AddTorrent, Option<AddTorrentOptions>)` returns an
-//! `AddTorrentResponse` enum. `ValidatedTorrentMetaV1Info::name` is a method,
-//! not a field, so the display name is resolved later by the UI instead of
-//! being read eagerly here (it is often absent anyway for a fresh magnet).
+//! No extra crate: the server is hand-rolled on tokio to keep the Android
+//! dependency graph small and openssl-free.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session, SessionOptions};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrentHandle, Session, SessionOptions};
 use serde::Serialize;
 use tauri::State;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::AppState;
 
+type Handles = Arc<AsyncMutex<HashMap<String, ManagedTorrentHandle>>>;
+
 pub struct TorrentEngine {
     pub session: Arc<Session>,
     pub download_dir: PathBuf,
+    pub port: u16,
+    pub handles: Handles,
 }
 
 #[derive(Debug, Serialize)]
@@ -31,16 +42,17 @@ pub struct TorrentLaunch {
     pub id: String,
     pub name: Option<String>,
     pub output_dir: String,
-    /// True when this infohash was already in the session (re-opening a title).
     pub already_managed: bool,
+    /// Ready-to-play URL for file 0 (the player can ask for another index).
+    pub stream_url: String,
 }
 
 async fn ensure_engine(
     torrents: &Arc<AsyncMutex<Option<TorrentEngine>>>,
-) -> Result<(Arc<Session>, PathBuf), String> {
+) -> Result<(Arc<Session>, PathBuf, u16, Handles), String> {
     let mut guard = torrents.lock().await;
-    if let Some(engine) = guard.as_ref() {
-        return Ok((engine.session.clone(), engine.download_dir.clone()));
+    if let Some(e) = guard.as_ref() {
+        return Ok((e.session.clone(), e.download_dir.clone(), e.port, e.handles.clone()));
     }
 
     let download_dir: PathBuf = dirs::download_dir()
@@ -52,28 +64,28 @@ async fn ensure_engine(
         .await
         .map_err(|e| format!("could not start librqbit session: {e:#}"))?;
 
+    let handles: Handles = Arc::new(AsyncMutex::new(HashMap::new()));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("could not bind stream server: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    tokio::spawn(serve(listener, handles.clone()));
+    tracing::info!("torrent stream server on 127.0.0.1:{port}");
+
     *guard = Some(TorrentEngine {
         session: session.clone(),
         download_dir: download_dir.clone(),
+        port,
+        handles: handles.clone(),
     });
-    Ok((session, download_dir))
+    Ok((session, download_dir, port, handles))
 }
 
-/// Adds a magnet link, a `.torrent` URL, or a local `.torrent` path.
-///
-/// `overwrite: true` matches the streaming use case: the same title can be
-/// re-opened without librqbit refusing because partial files already exist.
 #[tauri::command]
-pub async fn torrent_add(
-    state: State<'_, AppState>,
-    source: String,
-) -> Result<TorrentLaunch, String> {
-    let (session, download_dir) = ensure_engine(&state.torrents).await?;
+pub async fn torrent_add(state: State<'_, AppState>, source: String) -> Result<TorrentLaunch, String> {
+    let (session, download_dir, port, handles) = ensure_engine(&state.torrents).await?;
 
-    let add = if source.starts_with("magnet:")
-        || source.starts_with("http://")
-        || source.starts_with("https://")
-    {
+    let add = if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
         AddTorrent::from_url(&source)
     } else {
         let bytes = std::fs::read(&source).map_err(|e| format!("cannot read {source}: {e}"))?;
@@ -81,38 +93,198 @@ pub async fn torrent_add(
     };
 
     let response = session
-        .add_torrent(
-            add,
-            Some(AddTorrentOptions {
-                overwrite: true,
-                ..Default::default()
-            }),
-        )
+        .add_torrent(add, Some(AddTorrentOptions { overwrite: true, ..Default::default() }))
         .await
         .map_err(|e| format!("could not add torrent: {e:#}"))?;
 
-    let (id, already_managed) = match response {
-        AddTorrentResponse::Added(id, _handle) => (id, false),
-        AddTorrentResponse::AlreadyManaged(id, _handle) => (id, true),
+    let (id, handle, already_managed) = match response {
+        AddTorrentResponse::Added(id, h) => (id, h, false),
+        AddTorrentResponse::AlreadyManaged(id, h) => (id, h, true),
         AddTorrentResponse::ListOnly(_) => {
             return Err("torrent was added in list-only mode; no download started".into());
         }
     };
+    let id = id.to_string();
+    handles.lock().await.insert(id.clone(), handle);
 
     Ok(TorrentLaunch {
-        id: id.to_string(),
+        stream_url: format!("http://127.0.0.1:{port}/torrents/{id}/stream/0"),
+        id,
         name: None,
         output_dir: download_dir.to_string_lossy().to_string(),
         already_managed,
     })
 }
 
-/// Local HTTP URL the player opens for sequential/range playback.
-///
-/// This points at librqbit's own HTTP API, which serves torrent file bytes
-/// with `Range` support. The API is not started by this crate yet (see
-/// README § "Not wired up"): until it is, this returns the URL shape only.
+/// URL served by the local Range server. Errors if the engine is not started.
 #[tauri::command]
-pub fn torrent_stream_url(id: String, file_index: usize) -> String {
-    format!("http://127.0.0.1:3030/torrents/{id}/stream/{file_index}")
+pub async fn torrent_stream_url(state: State<'_, AppState>, id: String, file_index: usize) -> Result<String, String> {
+    let guard = state.torrents.lock().await;
+    let engine = guard.as_ref().ok_or("torrent engine not started (call torrent_add first)")?;
+    Ok(format!("http://127.0.0.1:{}/torrents/{id}/stream/{file_index}", engine.port))
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimal HTTP/1.1 Range server                                       */
+/* ------------------------------------------------------------------ */
+
+async fn serve(listener: TcpListener, handles: Handles) {
+    loop {
+        let Ok((sock, _)) = listener.accept().await else { continue };
+        let handles = handles.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle_conn(sock, handles).await {
+                tracing::debug!("stream conn ended: {e}");
+            }
+        });
+    }
+}
+
+fn parse_range(v: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = v.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (a, b) = first.split_once('-')?;
+    if len == 0 {
+        return None;
+    }
+    if a.is_empty() {
+        let n: u64 = b.parse().ok()?;
+        let start = len.saturating_sub(n);
+        return Some((start, len - 1));
+    }
+    let start: u64 = a.parse().ok()?;
+    let end: u64 = if b.is_empty() { len - 1 } else { b.parse::<u64>().ok()?.min(len - 1) };
+    if start > end || start >= len {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn mime_for(name: &str) -> &'static str {
+    let n = name.to_ascii_lowercase();
+    if n.ends_with(".mkv") { "video/x-matroska" }
+    else if n.ends_with(".mp4") || n.ends_with(".m4v") { "video/mp4" }
+    else if n.ends_with(".webm") { "video/webm" }
+    else if n.ends_with(".avi") { "video/x-msvideo" }
+    else { "application/octet-stream" }
+}
+
+async fn reply(sock: &mut TcpStream, status: &str) -> std::io::Result<()> {
+    let body = status.as_bytes();
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    sock.write_all(head.as_bytes()).await?;
+    sock.write_all(body).await
+}
+
+async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()> {
+    // Read headers (cap 16 KB).
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = sock.read(&mut tmp).await?;
+        if n == 0 { return Ok(()); }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+        if buf.len() > 16 * 1024 { reply(&mut sock, "431 Request Header Fields Too Large").await?; return Ok(()); }
+    }
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_string();
+    let path = parts.next().unwrap_or_default().to_string();
+    let mut range_header: Option<String> = None;
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("range") { range_header = Some(v.trim().to_string()); }
+        }
+    }
+
+    if method == "OPTIONS" {
+        sock.write_all(b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Range\r\nConnection: close\r\n\r\n").await?;
+        return Ok(());
+    }
+    if method != "GET" && method != "HEAD" {
+        reply(&mut sock, "405 Method Not Allowed").await?;
+        return Ok(());
+    }
+
+    // /torrents/{id}/stream/{file}
+    let seg: Vec<&str> = path.trim_start_matches('/').split('?').next().unwrap_or("").split('/').collect();
+    if seg.len() != 4 || seg[0] != "torrents" || seg[2] != "stream" {
+        reply(&mut sock, "404 Not Found").await?;
+        return Ok(());
+    }
+    let id = seg[1].to_string();
+    let Ok(file_index) = seg[3].parse::<usize>() else {
+        reply(&mut sock, "400 Bad Request").await?;
+        return Ok(());
+    };
+
+    let handle = { handles.lock().await.get(&id).cloned() };
+    let Some(handle) = handle else {
+        reply(&mut sock, "404 Not Found").await?;
+        return Ok(());
+    };
+
+    // Metadata may still be arriving from peers on a fresh magnet.
+    if let Err(e) = handle.wait_until_initialized().await {
+        tracing::warn!("torrent {id} not initialised: {e:#}");
+        reply(&mut sock, "503 Service Unavailable").await?;
+        return Ok(());
+    }
+
+    let mut stream = match handle.clone().stream(file_index) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("stream({file_index}) failed: {e:#}");
+            reply(&mut sock, "404 Not Found").await?;
+            return Ok(());
+        }
+    };
+    let len = stream.len();
+    let name = format!("file{file_index}");
+    let mime = mime_for(&name);
+
+    let (start, end, partial) = match range_header.as_deref().and_then(|r| parse_range(r, len)) {
+        Some((s, e)) => (s, e, true),
+        None if range_header.is_some() && len > 0 => {
+            let head = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            );
+            sock.write_all(head.as_bytes()).await?;
+            return Ok(());
+        }
+        None => (0, len.saturating_sub(1), false),
+    };
+    let count = if len == 0 { 0 } else { end - start + 1 };
+
+    let head = if partial {
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {count}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nConnection: close\r\n\r\n"
+        )
+    } else {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nConnection: close\r\n\r\n"
+        )
+    };
+    sock.write_all(head.as_bytes()).await?;
+    if method == "HEAD" || count == 0 {
+        return Ok(());
+    }
+
+    stream.seek(std::io::SeekFrom::Start(start)).await?;
+    let mut remaining = count;
+    let mut chunk = vec![0u8; 256 * 1024];
+    while remaining > 0 {
+        let want = remaining.min(chunk.len() as u64) as usize;
+        let n = stream.read(&mut chunk[..want]).await?;
+        if n == 0 { break; }
+        if sock.write_all(&chunk[..n]).await.is_err() { break; } // player closed / seeked
+        remaining -= n as u64;
+    }
+    Ok(())
 }
