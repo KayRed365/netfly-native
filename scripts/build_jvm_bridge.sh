@@ -25,7 +25,31 @@ test -s "$WORK/build/dex2jvm.jar"
 mkdir -p "$ROOT/jvm-bridge/libs" "$ROOT/src-tauri/resources"
 cp "$WORK/build/dex2jvm.jar" "$ROOT/jvm-bridge/libs/dex2jvm.jar"
 
-gradle -p "$ROOT/jvm-bridge" --no-daemon clean jar
+# JitPack can time out while resolving the immutable CloudStream library-jvm
+# artifact. Do not fail the entire native build on a transient HEAD timeout:
+# retry the Gradle resolution and print the resolved CloudStream artifact so the
+# PR log proves whether we got the real JVM jar or an Android/plugin stub.
+gradle_bridge() {
+  gradle -p "$ROOT/jvm-bridge" --no-daemon --stacktrace clean jar printCloudstreamArtifacts
+}
+
+ok=0
+for attempt in 1 2 3; do
+  echo "=== JVM bridge Gradle build attempt $attempt/3 ==="
+  if gradle_bridge; then
+    ok=1
+    break
+  fi
+  echo "!! Gradle bridge build failed on attempt $attempt"
+  if [ "$attempt" -lt 3 ]; then
+    sleep $((attempt * 20))
+  fi
+done
+if [ "$ok" != "1" ]; then
+  echo "JVM bridge Gradle build failed after 3 attempts" >&2
+  exit 1
+fi
+
 BRIDGE_JAR="$ROOT/jvm-bridge/build/libs/jvm-bridge.jar"
 test -s "$BRIDGE_JAR"
 cp "$BRIDGE_JAR" "$ROOT/src-tauri/resources/jvm-bridge.jar"
