@@ -1,0 +1,46 @@
+name: Check source domains (meta-plugin)
+
+# Daily reachability check for the CloudStream repos and provider domains
+# referenced by the JVM bridge. Writes an updated netfly-repos.json artifact
+# so a maintainer can refresh the bundled snapshot / R2 copy when a domain
+# moves. It does not auto-commit: domain changes are reviewed before shipping.
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe repos and domains
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, pathlib, datetime
+          p = pathlib.Path('jvm-bridge/src/main/resources/netfly-repos.json')
+          data = json.loads(p.read_text())
+          def reach(u):
+              try:
+                  req = urllib.request.Request(u, headers={'User-Agent': 'netfly-domain-check/1.0'}, method='HEAD')
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return r.status
+              except Exception as e:
+                  return f'ERR {type(e).__name__}'
+          print('=== repos ===')
+          for u in data.get('repos', []):
+              print(f'{reach(u)}  {u}')
+          print('=== domains ===')
+          for name, base in (data.get('domains') or {}).items():
+              print(f'{reach(base)}  {name} -> {base}')
+          data['checked'] = datetime.datetime.utcnow().isoformat() + 'Z'
+          out = pathlib.Path('netfly-repos.checked.json')
+          out.write_text(json.dumps(data, indent=2))
+          print('wrote', out)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netfly-repos-checked
+          path: netfly-repos.checked.json
+          retention-days: 7
