@@ -8,6 +8,8 @@ import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +21,7 @@ final class PluginExecutor {
     static Map<String, Object> loadPlugin(String cs3Path, String entryClass) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pluginClassName", entryClass);
-        int before = APIHolder.allProviders.size();
+        int before = providers().size();
         try {
             ClassLoader loader = PluginLoader.sessionFor(cs3Path).loader();
             Class<?> cls = loader.loadClass(entryClass);
@@ -36,33 +38,37 @@ final class PluginExecutor {
             }
             SuspendCaller.call(instance, load);
             out.put("stage", "loaded");
-            List<Map<String, Object>> providers = new ArrayList<>();
-            for (int i = before; i < APIHolder.allProviders.size(); i++) {
-                MainAPI api = APIHolder.allProviders.get(i);
+            List<MainAPI> current = providers();
+            List<Map<String, Object>> registered = new ArrayList<>();
+            for (int i = before; i < current.size(); i++) {
+                MainAPI api = current.get(i);
                 Map<String, Object> p = new LinkedHashMap<>();
                 p.put("name", api.getName());
                 p.put("mainUrl", api.getMainUrl());
                 p.put("lang", api.getLang());
                 p.put("className", api.getClass().getName());
                 p.put("hasMainPage", api.getHasMainPage());
-                providers.add(p);
+                registered.add(p);
             }
-            out.put("providers", providers);
-            out.put("providerCount", providers.size());
-            out.put("extractorCount", APIHolder.extractorApis.size());
+            out.put("providers", registered);
+            out.put("providerCount", registered.size());
+            out.put("extractorCount", extractorCount());
             out.put("ok", true);
         } catch (Throwable t) { fail(out, "load", t); }
         return out;
     }
 
     static Map<String, Object> search(String cs3Path, String entryClass, String providerName, String query) {
-        int before = APIHolder.allProviders.size();
+        int before = providers().size();
         Map<String, Object> out = loadPlugin(cs3Path, entryClass);
         if (!Boolean.TRUE.equals(out.get("ok"))) return out;
         MainAPI target = null;
-        for (int i = before; i < APIHolder.allProviders.size(); i++) {
-            MainAPI api = APIHolder.allProviders.get(i);
-            if (providerName == null || providerName.equalsIgnoreCase(api.getName())) { target = api; break; }
+        List<MainAPI> current = providers();
+        for (int i = before; i < current.size(); i++) {
+            MainAPI api = current.get(i);
+            if (providerName == null || providerName.isBlank() || providerName.equalsIgnoreCase(api.getName())) {
+                target = api; break;
+            }
         }
         if (target == null) {
             out.put("stage", "search"); out.put("ok", false);
@@ -89,6 +95,28 @@ final class PluginExecutor {
             out.put("stage", "searched"); out.put("ok", true);
         } catch (Throwable t) { fail(out, "search", t); }
         return out;
+    }
+
+    /** Official library-jvm exposes APIHolder as a Kotlin object. */
+    @SuppressWarnings("unchecked")
+    private static List<MainAPI> providers() {
+        try {
+            Object value = APIHolder.INSTANCE.getAllProviders();
+            if (value instanceof List<?>) return (List<MainAPI>) value;
+        } catch (Throwable ignored) {}
+        return Collections.emptyList();
+    }
+
+    /** extractorApis is a top-level Kotlin property in utils/ExtractorApi.kt. */
+    private static int extractorCount() {
+        try {
+            Class<?> kt = Class.forName("com.lagradost.cloudstream3.utils.ExtractorApiKt");
+            Object value = kt.getMethod("getExtractorApis").invoke(null);
+            if (value instanceof Collection<?> collection) return collection.size();
+            Method size = value.getClass().getMethod("size");
+            Object n = size.invoke(value);
+            return n instanceof Number ? ((Number) n).intValue() : -1;
+        } catch (Throwable ignored) { return -1; }
     }
 
     private static List<Map<String, Object>> describeResults(Object raw) {
