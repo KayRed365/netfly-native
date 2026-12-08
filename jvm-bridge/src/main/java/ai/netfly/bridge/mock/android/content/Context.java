@@ -1,29 +1,30 @@
 package android.content;
 
 /**
- * Minimal mock of {@link android.content.Context} for CloudStream plugins.
- *
- * CloudStream's plugin API accepts a Context in several places (getString,
- * getSharedPreferences, getCacheDir, etc.). Plugins that actually call these
- * methods at search/extract time will get a reasonable no-op or a sensible
- * default so they don't crash the bridge process.
+ * Minimal mock of android.content.Context for CloudStream plugins.
+ * getSharedPreferences returns a persistent in-memory store per name.
  */
 public class Context {
+    public static final int MODE_PRIVATE = 0;
 
     public String getString(int resId) { return ""; }
     public String getString(int resId, Object... args) { return ""; }
 
-    public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
-        return new SharedPreferences();
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return MockSharedPreferences.named(name);
     }
 
+    public Context getApplicationContext() { return this; }
+
+    public String getPackageName() { return "com.lagradost.cloudstream3"; }
+
     public java.io.File getCacheDir() {
-        return java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "netfly-cs3-cache").toFile();
+        java.io.File dir = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "netfly-cs3-cache").toFile();
+        dir.mkdirs();
+        return dir;
     }
 
     public java.io.File getFilesDir() { return getCacheDir(); }
 
-    public android.content.ContentResolver getContentResolver() {
-        return new android.content.ContentResolver();
-    }
+    public ContentResolver getContentResolver() { return new ContentResolver(); }
 }

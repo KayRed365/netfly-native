@@ -14,10 +14,30 @@ java {
 
 repositories {
     mavenCentral()
+    google()
+    maven("https://jitpack.io")
 }
 
 application {
     mainClass = "ai.netfly.bridge.NetflyBridge"
+}
+
+// The official CloudStream `library` module (MainAPI, APIHolder, app/NiceHttp,
+// parsed<T>, extractors, response models) replaces our hand-written mocks.
+// Exception: com.lagradost.cloudstream3.plugins.Plugin lives in the Android
+// *app* module upstream (it takes an android.content.Context), not in
+// `library`, so that single class stays mocked on desktop.
+sourceSets {
+    main {
+        java {
+            exclude { el ->
+                val p = el.path.replace('\\', '/')
+                p.startsWith("ai/netfly/bridge/mock/com/lagradost/") &&
+                    !p.endsWith("ai/netfly/bridge/mock/com/lagradost/cloudstream3/plugins/Plugin.java") &&
+                    !el.isDirectory
+            }
+        }
+    }
 }
 
 dependencies {
@@ -25,20 +45,36 @@ dependencies {
     // scripts/build_jvm_bridge.sh and copied to libs/dex2jvm.jar.
     implementation(files("libs/dex2jvm.jar"))
 
+    // Official CloudStream extension API surface (JVM target of `library`).
+    // Downloaded by scripts/build_jvm_bridge.sh because Gradle's JitPack HEAD
+    // probe times out too often. The script sanity-checks the jar inventory and
+    // javac becomes the final proof that MainAPI/MainAPIKt are really present.
+    implementation(files("libs/cloudstream-library.jar"))
+
+    // Runtime dependencies copied from library-jvm's published POM. Keep the
+    // explicit JVM artifacts: the unsuffixed multiplatform coordinates often
+    // resolve to metadata POMs only, or to non-existing platform variants, which
+    // was the cause of the previous Gradle bridge failures.
+    implementation("androidx.annotation:annotation-jvm:1.10.0")
+    implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
+    implementation("org.jsoup:jsoup:1.22.1")
+    implementation("org.jetbrains.kotlinx:atomicfu-jvm:0.33.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-datetime-jvm:0.8.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-io-core-jvm:0.9.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.11.0")
+    implementation("com.fleeksoft.ksoup:ksoup-jvm:0.2.6")
+    implementation("io.ktor:ktor-http-jvm:3.5.0")
+    implementation("com.github.Blatzar:NiceHttp:0.4.18")
+    implementation("org.mozilla:rhino:1.8.1")
+    implementation("dev.whyoleg.cryptography:cryptography-core-jvm:0.6.0")
+    implementation("dev.whyoleg.cryptography:cryptography-provider-optimal-jvm:0.6.0")
+    implementation("org.jetbrains.kotlin:kotlin-reflect:2.4.0")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.0")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.3")
+
     // JSON parsing for the stdio protocol.
     implementation("com.google.code.gson:gson:2.11.0")
-
-    // CloudStream plugins call response.document / response.parsed (Jsoup).
-    implementation("org.jsoup:jsoup:1.18.1")
-
-    // A .cs3 is Kotlin bytecode. Its classes reference kotlin.jvm.internal.*,
-    // kotlin.Unit, kotlin.coroutines.Continuation and kotlinx.coroutines.*.
-    // These are pure-JVM libraries with no Android dependency, so we ship the
-    // REAL ones rather than mocking them: a hand-written mock of the coroutine
-    // state machine would be wrong in subtle ways and suspend calls would
-    // deadlock or return null instead of a value.
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
 }
 
 // Produce a single executable fat-jar so Rust can ship it under resources/jvm-bridge.jar
@@ -46,7 +82,7 @@ tasks.jar {
     archiveFileName = "jvm-bridge.jar"
     manifest { attributes["Main-Class"] = "ai.netfly.bridge.NetflyBridge" }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/9/module-info.class")
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/**/module-info.class", "module-info.class")
     from(configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) })
 }
 
