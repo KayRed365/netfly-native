@@ -74,8 +74,6 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init());
 
-    // Android-only ExoPlayer bridge. The dependency itself is target-gated in
-    // Cargo.toml, so no Kotlin/media3 code reaches Windows or Linux builds.
     #[cfg(target_os = "android")]
     {
         builder = builder.plugin(tauri_plugin_netflyplayer::init());
@@ -118,6 +116,7 @@ pub fn run() {
             repo::repo_install_plugin,
             jvm_bridge::jvm_bridge_health,
             jvm_bridge::jvm_invoke_plugin,
+            jvm_bridge::jvm_search_plugins,
             torrent::torrent_add,
             torrent::torrent_stream_url,
             player::mpv_play,
