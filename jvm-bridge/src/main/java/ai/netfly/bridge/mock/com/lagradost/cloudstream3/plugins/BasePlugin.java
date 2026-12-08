@@ -7,13 +7,9 @@ import com.lagradost.cloudstream3.utils.ExtractorApi;
 /**
  * Desktop mock of CloudStream's BasePlugin.
  *
- * <p>Signatures mirror upstream
- * library/src/commonMain/kotlin/com/lagradost/cloudstream3/plugins/BasePlugin.kt
- * so a .cs3 compiled against the real class links against this one.
- *
- * <p>Registration keeps the instances in process-wide lists instead of
- * touching the Android app: the bridge later reads them to expose the
- * plugin's providers and extractors to Netfly.
+ * <p>Signatures mirror upstream BasePlugin.kt so a .cs3 compiled against the
+ * real class links against this one. Registration keeps the instances in
+ * process-wide lists instead of touching the Android app.
  */
 public abstract class BasePlugin {
 
@@ -23,8 +19,8 @@ public abstract class BasePlugin {
     public String filename = null;
 
     public void registerMainAPI(MainAPI element) {
-        System.err.println("I/" + PLUGIN_TAG + ": Adding " + element.name + " (" + element.mainUrl + ") MainAPI");
-        element.sourcePlugin = this.filename;
+        System.err.println("I/" + PLUGIN_TAG + ": Adding " + element.getName() + " MainAPI");
+        element.setSourcePlugin(this.filename);
         APIHolder.allProviders.add(element);
     }
 
