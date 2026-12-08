@@ -6,6 +6,7 @@ on:
       - "jvm-bridge/**"
       - "scripts/build_jvm_bridge.sh"
       - "scripts/inspect_cs3.sh"
+      - "scripts/search_cs3.sh"
       - "src-tauri/src/jvm_bridge.rs"
       - "src-tauri/src/lib.rs"
       - ".github/workflows/jvm-bridge.yml"
@@ -15,6 +16,7 @@ on:
       - "jvm-bridge/**"
       - "scripts/build_jvm_bridge.sh"
       - "scripts/inspect_cs3.sh"
+      - "scripts/search_cs3.sh"
       - "src-tauri/src/jvm_bridge.rs"
       - "src-tauri/src/lib.rs"
       - ".github/workflows/jvm-bridge.yml"
@@ -47,23 +49,39 @@ jobs:
           test -s src-tauri/resources/jvm-bridge.jar
           jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'ai/netfly/bridge/NetflyBridge.class'
           jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'io/github/kksimp/dex2jvm/DexConverter.class'
+          jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'kotlinx/coroutines/BuildersKt.class'
 
-      # Preuve reelle : on telecharge de vrais plugins CloudStream francais
-      # publics et on demande au pont de les ouvrir. Tant que ce diagnostic
-      # ne dit pas stage=linked, le pont ne sait pas executer un .cs3 : il
-      # sait seulement demarrer. Cette etape ne fait pas echouer le job,
-      # elle publie le rapport pour qu'on corrige les mocks un par un.
-      - name: Inspect real French .cs3 plugins (diagnostic)
+      - name: Inspect real French .cs3 plugins (links/classes)
         id: inspect
         continue-on-error: true
         run: bash scripts/inspect_cs3.sh 2>&1 | tee cs3-inspect.log
+
+      # This is the meaningful proof: instantiate the entry plugin, execute
+      # load(), enumerate its registered MainAPI, invoke the real Kotlin
+      # suspend search("Vikings"), then print titles + URLs.
+      - name: Execute real plugins — load() + search("Vikings")
+        id: search
+        continue-on-error: true
+        run: bash scripts/search_cs3.sh Vikings 2>&1 | tee cs3-search.log
 
       - name: Publish the .cs3 diagnostic on the PR
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
-          { echo '### Diagnostic de chargement .cs3 reel'; echo '```'; tail -c 7000 cs3-inspect.log || true; echo '```'; } > body.md
+          {
+            echo '### Diagnostic .cs3 : chargement + execution reelle'
+            echo
+            echo '#### Liaison des classes'
+            echo '```'
+            tail -c 5000 cs3-inspect.log || true
+            echo '```'
+            echo
+            echo '#### Plugin.load() + search("Vikings")'
+            echo '```'
+            tail -c 9000 cs3-search.log || true
+            echo '```'
+          } > body.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file body.md || true
 
       - name: Upload bridge artifact
@@ -73,5 +91,6 @@ jobs:
           path: |
             src-tauri/resources/jvm-bridge.jar
             cs3-inspect.log
+            cs3-search.log
           retention-days: 7
           if-no-files-found: warn
