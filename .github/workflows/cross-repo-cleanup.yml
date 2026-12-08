@@ -1,4 +1,5 @@
 name: Cross-repo cleanup
+# v2 - token GH_ADMIN_TOKEN elargi aux 3 depots avec Pull requests: Read and write
 on:
   workflow_dispatch:
   pull_request:
@@ -19,25 +20,49 @@ jobs:
           TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
           set -u
+          if [ -z "${TOKEN:-}" ]; then
+            echo "!! GH_ADMIN_TOKEN absent du depot"
+            exit 1
+          fi
           api() { # method path [json]
             code=$(curl -s -o /tmp/r.json -w '%{http_code}' -X "$1" \
               -H "Authorization: Bearer $TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/$2" ${3:+-d "$3"})
             echo "$1 $2 -> HTTP $code"
-            [ "$code" -ge 400 ] && head -c 300 /tmp/r.json && echo
+            if [ "$code" -ge 400 ]; then head -c 400 /tmp/r.json; echo; fi
             return 0
           }
           O=KayRed365
-          for pr in 40 14 3 1 70; do api PATCH repos/$O/netfly-pwa/pulls/$pr '{"state":"closed"}'; done
-          for b in fix/wp-stickers-realtime-hardening fix/wp-styles-pills-rows feat/imdb-catalog-ui security/sprint-0 fix/wp-room-error-switch chore/close-stale; do
+
+          echo "=== scope du token ==="
+          curl -s -o /dev/null -w 'GET user -> HTTP %{http_code}\n' \
+            -H "Authorization: Bearer $TOKEN" https://api.github.com/user
+
+          echo "=== netfly-pwa ==="
+          for pr in 70 40 14 3 1; do api PATCH repos/$O/netfly-pwa/pulls/$pr '{"state":"closed"}'; done
+
+          echo "=== Player-netfly ==="
+          for pr in 40 19 1; do api PATCH repos/$O/Player-netfly/pulls/$pr '{"state":"closed"}'; done
+
+          echo "=== Netfly-api_testt ==="
+          for pr in 20 7 1; do api PATCH repos/$O/Netfly-api_testt/pulls/$pr '{"state":"closed"}'; done
+
+          echo "=== branches mortes ==="
+          for b in chore/close-stale fix/wp-stickers-realtime-hardening fix/wp-styles-pills-rows feat/imdb-catalog-ui security/sprint-0 fix/wp-room-error-switch; do
             api DELETE repos/$O/netfly-pwa/git/refs/heads/$b
           done
-          for pr in 19 1 40; do api PATCH repos/$O/Player-netfly/pulls/$pr '{"state":"closed"}'; done
-          for b in fix/room-lock-selectors security/sprint-0 chore/close-stale; do
+          for b in chore/close-stale fix/room-lock-selectors security/sprint-0; do
             api DELETE repos/$O/Player-netfly/git/refs/heads/$b
           done
-          for pr in 7 1 20; do api PATCH repos/$O/Netfly-api_testt/pulls/$pr '{"state":"closed"}'; done
-          for b in feat/episode-sources security/sprint-0 chore/close-stale; do
+          for b in chore/close-stale feat/episode-sources security/sprint-0; do
             api DELETE repos/$O/Netfly-api_testt/git/refs/heads/$b
+          done
+
+          echo "=== verification finale ==="
+          for r in netfly-pwa Player-netfly Netfly-api_testt; do
+            echo "-- $r PR encore ouvertes :"
+            curl -s -H "Authorization: Bearer $TOKEN" \
+              "https://api.github.com/repos/$O/$r/pulls?state=open" \
+              | grep -o '"number": *[0-9]*' || echo "   (aucune)"
           done
