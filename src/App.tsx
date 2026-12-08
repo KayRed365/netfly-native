@@ -19,7 +19,7 @@ export default function App() {
   const [results, setResults] = useState<RepoResult[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("Active un ou plusieurs dépôts, puis lance la recherche de plugins.");
-  const [source, setSource] = useState("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
+  const [source] = useState("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
 
   useEffect(() => {
     nativeBridge.platform().then(setPlatform).catch(() => setPlatform("browser-preview"));
@@ -31,8 +31,6 @@ export default function App() {
     saveEnabledRepos(next);
   };
 
-  // Streams each repository as soon as it answers instead of waiting for the
-  // slowest one, which is what makes the list feel instant.
   const refresh = async (force = false) => {
     setBusy(true);
     setResults([]);
@@ -70,7 +68,6 @@ export default function App() {
     return sortPlugins(unique);
   }, [results]);
 
-  // Demo of the shared sorter: the same function the Sources menu uses.
   const demoSources: RawSource[] = useMemo(
     () => [
       { host: "TorraStream", url: "magnet:?xt=urn:btih:demo", quality: 2160, lang: "vf" },
@@ -185,7 +182,7 @@ export default function App() {
         ))}
       </section>
 
-      <NativePlayer source={source} onSourceChange={setSource} />
+      <NativePlayer source={source} />
     </main>
   );
 }
