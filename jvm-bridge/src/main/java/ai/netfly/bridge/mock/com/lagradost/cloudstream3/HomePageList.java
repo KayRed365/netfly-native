@@ -3,19 +3,18 @@ package com.lagradost.cloudstream3;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Desktop mock: one titled row of the provider's home page. */
+/** Desktop ABI mirror of CloudStream HomePageList. */
 public class HomePageList {
-    public String name = "";
-    public List<SearchResponse> list = new ArrayList<>();
-    public boolean isHorizontalImages = false;
-
-    public HomePageList() {}
-
-    public HomePageList(String name, List<SearchResponse> list) {
-        this.name = name;
-        if (list != null) this.list = list;
+    private final String name;
+    private final List<SearchResponse> list;
+    private final boolean isHorizontalImages;
+    public HomePageList(String name, List<SearchResponse> list) { this(name, list, false); }
+    public HomePageList(String name, List<SearchResponse> list, boolean horizontal) {
+        this.name = name == null ? "" : name;
+        this.list = list == null ? new ArrayList<>() : list;
+        this.isHorizontalImages = horizontal;
     }
-
     public String getName() { return name; }
     public List<SearchResponse> getList() { return list; }
+    public boolean isHorizontalImages() { return isHorizontalImages; }
 }
