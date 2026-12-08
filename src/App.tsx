@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ExtensionsManager } from "./components/ExtensionsManager";
 import { NativePlayer } from "./components/NativePlayer";
 import { PluginSearch } from "./components/PluginSearch";
 import { UpdatePrompt } from "./components/UpdatePrompt";
@@ -8,22 +9,26 @@ import {
   type PluginDescriptor
 } from "./lib/native-bridge";
 import {
-  CLOUDSTREAM_REPOS,
+  allRepos,
   loadAllRepos,
+  loadCustomRepos,
   loadEnabledRepos,
   priorityRank,
   saveEnabledRepos,
   sortPlugins,
+  type CsRepo,
   type RepoResult
 } from "./lib/repos";
 
 export default function App() {
   const [platform, setPlatform] = useState("web");
+  const [custom, setCustom] = useState<CsRepo[]>(() => loadCustomRepos());
+  const repos = useMemo(() => allRepos(custom), [custom]);
   const [enabled, setEnabled] = useState<Record<string, boolean>>(() => loadEnabledRepos());
   const [results, setResults] = useState<RepoResult[]>([]);
   const [installed, setInstalled] = useState<Record<string, PluginDescriptor>>({});
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("Active un ou plusieurs dépôts, puis lance la recherche de plugins.");
+  const [message, setMessage] = useState("Active un ou plusieurs dépôts, puis charge les plugins.");
   const [source, setSource] = useState("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
 
   useEffect(() => {
@@ -36,10 +41,18 @@ export default function App() {
     saveEnabledRepos(next);
   };
 
+  const onCustomChange = (next: CsRepo[]) => {
+    setCustom(next);
+    // A newly added repo is enabled by default; removed ones drop out of results.
+    const ids = new Set(allRepos(next).map((r) => r.id));
+    setResults((prev) => prev.filter((r) => ids.has(r.repo.id)));
+    setEnabled(loadEnabledRepos(allRepos(next)));
+  };
+
   const refresh = async (force = false) => {
     setBusy(true);
     setResults([]);
-    const active = CLOUDSTREAM_REPOS.filter((r) => enabled[r.id]).length;
+    const active = repos.filter((r) => enabled[r.id]).length;
     if (active === 0) {
       setMessage("Aucun dépôt activé.");
       setBusy(false);
@@ -47,6 +60,7 @@ export default function App() {
     }
     setMessage(`Interrogation de ${active} dépôts en parallèle…`);
     const all = await loadAllRepos(
+      repos,
       enabled,
       (r) => setResults((prev) => [...prev, r]),
       force
@@ -118,43 +132,17 @@ export default function App() {
       </header>
 
       <section>
-        <h2>Dépôts CloudStream</h2>
-        <p className="hint">
-          Chaque dépôt est interrogé en parallèle avec un délai maximal de 8 secondes et un cache
-          local d'une heure.
-        </p>
-        <ul className="repo-list">
-          {CLOUDSTREAM_REPOS.map((repo) => {
-            const res = results.find((r) => r.repo.id === repo.id);
-            return (
-              <li key={repo.id} className="repo-row">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!enabled[repo.id]}
-                    onChange={() => toggleRepo(repo.id)}
-                  />
-                  <span className="repo-name">{repo.name}</span>
-                  <span className="repo-note">{repo.note}</span>
-                </label>
-                <span className="repo-state">
-                  {!enabled[repo.id]
-                    ? "désactivé"
-                    : res?.error
-                      ? "erreur"
-                      : res
-                        ? `${res.plugins.length} plugins${res.cached ? " (cache)" : ""}`
-                        : busy
-                          ? "…"
-                          : "—"}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+        <ExtensionsManager
+          repos={repos}
+          enabled={enabled}
+          results={results}
+          busy={busy}
+          onToggle={toggleRepo}
+          onCustomChange={onCustomChange}
+        />
         <div className="actions">
           <button onClick={() => refresh(false)} disabled={busy}>
-            {busy ? "Recherche…" : "Charger les plugins"}
+            {busy ? "Chargement…" : "Charger les plugins"}
           </button>
           <button onClick={() => refresh(true)} disabled={busy}>
             Ignorer le cache
