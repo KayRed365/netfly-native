@@ -28,6 +28,7 @@ jobs:
       VITE_R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
       ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000"
     steps:
       - name: Start log
         shell: bash
@@ -103,6 +104,19 @@ jobs:
           echo "=== STEP: android init ===" >> "$LOG"
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
+      - name: Warm Gradle dependency cache with retries
+        shell: bash
+        run: |
+          set -o pipefail
+          cd src-tauri/gen/android
+          chmod +x gradlew
+          for attempt in 1 2 3 4; do
+            echo "=== STEP: Gradle dependency warm-up attempt $attempt/4 ===" | tee -a "$LOG"
+            if ./gradlew help --refresh-dependencies --stacktrace 2>&1 | tee -a "$LOG"; then exit 0; fi
+            sleep $((attempt * 20))
+          done
+          echo "!! Gradle dependency warm-up failed after 4 attempts" | tee -a "$LOG"
+          exit 1
       - name: Generate icons from the official Netfly logo (after init)
         shell: bash
         env:
@@ -151,18 +165,12 @@ jobs:
           run_build() {
             local label="$1"; shift
             echo "--- $label ---" | tee -a "$LOG"
-            if npx tauri android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then
-              MODE="$label"
-              return 0
-            fi
+            if npx tauri android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then MODE="$label"; return 0; fi
             return 1
           }
           echo "=== STEP: tauri android build ===" >> "$LOG"
-          run_build release-arm64 --target aarch64 || \
-            run_build release-split --split-per-abi --target aarch64 armv7 || \
-            run_build debug-arm64 --debug --target aarch64 || true
-          echo "build mode: $MODE" | tee -a "$LOG"
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          run_build release-arm64 --target aarch64 || run_build release-split --split-per-abi --target aarch64 armv7 || run_build debug-arm64 --debug --target aarch64 || true
+          echo "build mode: $MODE" | tee -a "$LOG"; echo "mode=$MODE" >> "$GITHUB_OUTPUT"
           echo "--- APKs directly after the Tauri command ---" | tee -a "$LOG"
           find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; 2>/dev/null | tee -a "$LOG" || true
       - name: Gradle fallback when Tauri produced no APK
@@ -172,17 +180,14 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          if find src-tauri/gen/android -type f -name '*.apk' -print -quit | grep -q .; then
-            echo "Tauri already produced an APK; Gradle fallback not needed" | tee -a "$LOG"
-            echo "used=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          if find src-tauri/gen/android -type f -name '*.apk' -print -quit | grep -q .; then echo "Tauri already produced an APK; Gradle fallback not needed" | tee -a "$LOG"; echo "used=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           {
-            echo "=== STEP: Gradle fallback (assembleRelease) ==="
-            cd src-tauri/gen/android
-            chmod +x gradlew
-            ./gradlew :app:assembleRelease --stacktrace
-            echo "used=true" >> "$GITHUB_OUTPUT"
+            echo "=== STEP: Gradle fallback (assembleRelease) ==="; cd src-tauri/gen/android; chmod +x gradlew
+            for attempt in 1 2 3; do
+              if ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee -a "$LOG"; then echo "used=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+              sleep $((attempt * 20))
+            done
+            echo "used=failed" >> "$GITHUB_OUTPUT"; exit 1
           } 2>&1 | tee -a "$LOG"
       - name: Sign, verify and collect APKs
         id: collect
