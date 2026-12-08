@@ -10,8 +10,18 @@ import android.content.res.Resources;
  *
  * <p>load(Context) delegates to the cross-platform load() exactly like
  * upstream, so a plugin that overrides either one behaves the same here.
+ *
+ * <p>The synthetic {@code $stable} field is emitted by the Jetpack Compose
+ * compiler plugin when a class is referenced from @Composable code. Plugins
+ * like TorraStream are compiled against a Plugin class with this field, so
+ * they do a {@code getstatic Plugin.$stable:I} at class load; we must expose
+ * it or the plugin fails to resolve on the JVM with
+ * "Class ... does not have member field 'int $stable'".
  */
 public abstract class Plugin extends BasePlugin {
+
+    /** Compose stability marker. 0 = "unstable", which is a safe default. */
+    public static final int $stable = 0;
 
     /** Resources bundle when the plugin declared requiresResources. */
     public Resources resources = null;
