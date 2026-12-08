@@ -155,9 +155,11 @@ jobs:
           if [ "$MODE" = none ]; then echo "--- attempt 2: release, split per abi ---" | tee -a "$LOG"; npx tauri android build --apk --split-per-abi --target aarch64 armv7 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-split; fi
           if [ "$MODE" = none ]; then echo "--- attempt 3: debug, aarch64 ---" | tee -a "$LOG"; npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] && MODE=debug-arm64; fi
           echo "build mode: $MODE" | tee -a "$LOG"; echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-      - name: Sign and collect APKs
+      # !cancelled(): a run killed by cancel-in-progress leaves the build step
+      # with no output at all, which used to be reported as "no APK produced".
+      - name: Sign, verify and collect APKs
         id: collect
-        if: always()
+        if: always() && !cancelled()
         shell: bash
         run: |
           set -o pipefail
@@ -170,20 +172,42 @@ jobs:
               [ -f "$f" ] || continue; case "$f" in *-aligned.apk) continue ;; esac
               base="$(basename "$f" .apk)"; case "$base" in *arm64*|*aarch64*) abi="arm64" ;; *armeabi*|*armv7*) abi="arm32" ;; *) abi="arm64" ;; esac
               aligned="raw/${base}-aligned.apk"; zipalign -p -f 4 "$f" "$aligned" || cp "$f" "$aligned"; target="out/netfly_${V}_${abi}.apk"
-              if apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" --out "$target" "$aligned"; then apksigner verify --print-certs "$target" | grep -E 'SHA-256|DN' && echo "signed: $target"; else echo "!! apksigner failed on $f, keeping the build's own signature"; cp "$f" "$target"; fi
+              if apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" --out "$target" "$aligned"; then echo "signed: $target"; else echo "!! apksigner failed on $f, keeping the build's own signature"; cp "$f" "$target"; fi
             done
             first="$(ls out/*_arm64.apk 2>/dev/null | head -n1)"; [ -n "$first" ] && cp "$first" out/netfly-latest-arm64.apk
             [ -f android-launcher-preview.png ] && cp android-launcher-preview.png out/; rm -f out/*.idsig
-            echo "--- final sizes ---"; for f in out/*.apk; do sz=$(stat -c%s "$f"); mb=$((sz/1024/1024)); echo "$f : ${mb} MB"; done
             echo "has_apk=true" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee -a "$LOG"
+      - name: Prove the APK is signed and not empty
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
+        shell: bash
+        run: |
+          set -eo pipefail
+          {
+            echo "=== STEP: apksigner verify + size gate ==="
+            FAIL=0
+            for f in out/*.apk; do
+              SZ="$(stat -c%s "$f")"; MB=$((SZ/1024/1024))
+              echo "--- $f : ${MB} MB (${SZ} bytes)"
+              # A real Netfly APK is ~17 MB. Anything under 10 MB means the
+              # native library or the assets are missing: never publish that.
+              if [ "$SZ" -lt 10485760 ]; then echo "!! $f is only ${MB} MB, refusing to publish a truncated APK"; FAIL=1; fi
+              if apksigner verify --verbose --print-certs "$f"; then
+                echo "signature OK for $f"
+              else
+                echo "!! apksigner verify FAILED for $f"; FAIL=1
+              fi
+              if [ "$MB" -gt 60 ]; then echo "!! WARNING: $f exceeds the 60 MB target (${MB} MB)"; fi
+            done
+            exit "$FAIL"
+          } 2>&1 | tee -a "$LOG"
       - name: Build latest-android.json
-        if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'').replace(/\/+\$/,'');const base=r2?r2+'/android/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));console.log(JSON.stringify(manifest,null,2));"
       - name: Publish to GitHub Release (mirror)
-        if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
         shell: bash
         env:
@@ -196,7 +220,7 @@ jobs:
           gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do echo "deleting stale asset: $name"; gh release delete-asset native-latest "$name" --yes || true; done
           echo "--- assets now in the release ---"; gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
       - name: Upload to Cloudflare R2 (primary)
-        if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
         continue-on-error: true
         shell: bash
         env:
@@ -219,7 +243,7 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
       - name: Post log to PR, fail the job when no APK came out
-        if: always() && steps.collect.outputs.has_apk != 'true'
+        if: always() && !cancelled() && steps.collect.outputs.has_apk != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
