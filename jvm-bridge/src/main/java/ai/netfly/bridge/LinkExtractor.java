@@ -1,0 +1,154 @@
+package ai.netfly.bridge;
+
+import com.lagradost.cloudstream3.MainAPI;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Runs loadLinks() on a CloudStream provider and collects the direct streams
+ * its extractors emit. CloudStream declares
+ * suspend fun loadLinks(data, isCasting, subtitleCallback, callback): Boolean
+ * where both callbacks are Kotlin Function1. A dynamic Proxy implementing
+ * kotlin.jvm.functions.Function1 captures every object passed to invoke().
+ */
+final class LinkExtractor {
+    private LinkExtractor() {}
+
+    private static Object callbackProxy(ClassLoader loader, List<Object> sink) throws Exception {
+        Class<?> fn1 = Class.forName("kotlin.jvm.functions.Function1", true, loader);
+        InvocationHandler handler = (proxy, method, args) -> {
+            if ("invoke".equals(method.getName()) && args != null && args.length == 1 && args[0] != null) {
+                sink.add(args[0]);
+                return kotlin.Unit.INSTANCE;
+            }
+            return switch (method.getName()) {
+                case "toString" -> "NetflyCallback";
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> null;
+            };
+        };
+        return Proxy.newProxyInstance(loader, new Class<?>[]{fn1}, handler);
+    }
+
+    static Map<String, Object> loadLinks(String cs3Path, String entryClass, String providerName, String dataUrl) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("stage", "loadLinks");
+        out.put("data", dataUrl);
+        Map<String, Object> loaded = PluginExecutor.loadPlugin(cs3Path, entryClass);
+        if (!Boolean.TRUE.equals(loaded.get("ok"))) return loaded;
+        MainAPI target = PluginExecutor.providerNamed(providerName);
+        if (target == null) { out.put("ok", false); out.put("error", "no provider registered by load()"); return out; }
+        out.put("provider", target.getName());
+        List<Object> links = new CopyOnWriteArrayList<>();
+        List<Object> subtitles = new CopyOnWriteArrayList<>();
+        try {
+            ClassLoader loader = target.getClass().getClassLoader();
+            Object subCallback = callbackProxy(loader, subtitles);
+            Object linkCallback = callbackProxy(loader, links);
+            Method m = SuspendCaller.find(target.getClass(), "loadLinks", 4);
+            if (m == null) { out.put("ok", false); out.put("error", "provider has no loadLinks(data, isCasting, subCb, cb)"); return out; }
+            long t0 = System.currentTimeMillis();
+            Object accepted = SuspendCaller.call(target, m, dataUrl, Boolean.FALSE, subCallback, linkCallback);
+            out.put("elapsedMs", System.currentTimeMillis() - t0);
+            out.put("accepted", accepted);
+        } catch (Throwable t) {
+            out.put("ok", false);
+            out.put("errorType", t.getClass().getName());
+            out.put("error", String.valueOf(t.getMessage()));
+            for (Throwable x = t; x != null; x = x.getCause()) {
+                if (x instanceof NoClassDefFoundError || x instanceof ClassNotFoundException) {
+                    out.put("missingClass", String.valueOf(x.getMessage()).replace('/', '.'));
+                    break;
+                }
+            }
+            out.put("sources", describeLinks(links));
+            out.put("sourceCount", links.size());
+            return out;
+        }
+        List<Map<String, Object>> sources = describeLinks(links);
+        out.put("sources", sources);
+        out.put("sourceCount", sources.size());
+        out.put("subtitles", describeSubtitles(subtitles));
+        out.put("directCount", sources.stream().filter(s -> !"iframe".equals(s.get("type")) && !"unknown".equals(s.get("type"))).count());
+        out.put("ok", !sources.isEmpty());
+        if (sources.isEmpty()) out.put("error", "loadLinks() emitted no source");
+        return out;
+    }
+
+    private static List<Map<String, Object>> describeLinks(List<Object> links) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object link : links) {
+            if (link == null) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            String url = str(link, "getUrl");
+            String name = str(link, "getName");
+            row.put("host", firstNonBlank(str(link, "getSource"), name));
+            row.put("url", url);
+            row.put("referer", str(link, "getReferer"));
+            row.put("quality", num(link, "getQuality"));
+            row.put("lang", languageOf(name == null ? "" : name));
+            row.put("type", typeOf(url, str(link, "getType")));
+            out.add(row);
+            if (out.size() >= 40) break;
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> describeSubtitles(List<Object> subs) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object s : subs) {
+            if (s == null) continue;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("lang", firstNonBlank(str(s, "getLang"), str(s, "getName")));
+            row.put("url", str(s, "getUrl"));
+            out.add(row);
+            if (out.size() >= 25) break;
+        }
+        return out;
+    }
+
+    private static String typeOf(String url, String declared) {
+        String u = url == null ? "" : url.toLowerCase(Locale.ROOT);
+        if (u.startsWith("magnet:") || u.endsWith(".torrent")) return "torrent";
+        if (u.contains(".m3u8")) return "hls";
+        if (u.contains(".mpd")) return "dash";
+        if (u.contains(".mp4") || u.contains(".mkv")) return "mp4";
+        if (declared != null) {
+            String d = declared.toLowerCase(Locale.ROOT);
+            if (d.contains("m3u8") || d.contains("hls")) return "hls";
+            if (d.contains("dash")) return "dash";
+            if (d.contains("video")) return "mp4";
+        }
+        return u.isEmpty() ? "unknown" : "mp4";
+    }
+
+    private static String languageOf(String label) {
+        String l = label.toLowerCase(Locale.ROOT);
+        if (l.contains("vostfr") || l.contains("subfr")) return "vostfr";
+        if (l.contains("multi")) return "multi";
+        if (l.contains("vf") || l.contains("french")) return "vf";
+        if (l.contains("vo") || l.contains("eng")) return "vo";
+        return "unknown";
+    }
+
+    private static String firstNonBlank(String a, String b) { return a != null && !a.isBlank() ? a : b; }
+
+    private static String str(Object target, String getter) {
+        try { Method g = target.getClass().getMethod(getter); g.setAccessible(true); Object v = g.invoke(target); return v == null ? null : String.valueOf(v); }
+        catch (Exception ignored) { return null; }
+    }
+
+    private static Integer num(Object target, String getter) {
+        try { Method g = target.getClass().getMethod(getter); g.setAccessible(true); Object v = g.invoke(target); return v instanceof Number n ? n.intValue() : null; }
+        catch (Exception ignored) { return null; }
+    }
+}
