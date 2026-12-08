@@ -12,9 +12,9 @@ java {
     }
 }
 
-// Without a repository Gradle cannot resolve Gson, and the build dies before
-// compiling a single class. dex2jvm itself is a local file (built from source
-// in CI by scripts/build_jvm_bridge.sh), so it needs no repository.
+// Without a repository Gradle cannot resolve Gson/jsoup, and the build dies
+// before compiling a single class. dex2jvm itself is a local file (built from
+// source in CI by scripts/build_jvm_bridge.sh), so it needs no repository.
 repositories {
     mavenCentral()
 }
@@ -26,11 +26,15 @@ application {
 dependencies {
     // dex2jvm fat-jar is built from kksimp/dex2jvm sources by
     // scripts/build_jvm_bridge.sh and copied to libs/dex2jvm.jar.
-    // The jar has zero external dependencies: it ships everything it needs.
     implementation(files("libs/dex2jvm.jar"))
 
     // JSON parsing for the stdio protocol.
     implementation("com.google.code.gson:gson:2.11.0")
+
+    // CloudStream plugins call response.document / response.parsed (Jsoup).
+    // NativeResponse.java imports org.jsoup.*: without this the compile fails
+    // with "package org.jsoup does not exist" (seen in the Windows CI log).
+    implementation("org.jsoup:jsoup:1.18.1")
 }
 
 // Produce a single executable fat-jar so Rust can ship it under resources/jvm-bridge.jar
