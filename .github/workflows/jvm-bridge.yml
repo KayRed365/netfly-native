@@ -41,56 +41,93 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      # The build step never aborts the job by itself: before this change a
+      # failure here skipped every later step, so the CS-JAR inventory and the
+      # Gradle error were never posted and the failure stayed blind.
       - name: Build dex2jvm and bridge
-        run: bash scripts/build_jvm_bridge.sh
+        id: build
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/build_jvm_bridge.sh 2>&1 | tee bridge-build.log
 
       - name: Verify bundled resource
+        id: verify
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
         run: |
-          test -s src-tauri/resources/jvm-bridge.jar
-          jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'ai/netfly/bridge/NetflyBridge.class'
-          jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'io/github/kksimp/dex2jvm/DexConverter.class'
-          jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'kotlinx/coroutines/BuildersKt.class'
+          set -o pipefail
+          {
+            test -s src-tauri/resources/jvm-bridge.jar
+            jar tf src-tauri/resources/jvm-bridge.jar > bridge.list
+            for c in ai/netfly/bridge/NetflyBridge.class io/github/kksimp/dex2jvm/DexConverter.class kotlinx/coroutines/BuildersKt.class com/lagradost/cloudstream3/MainAPI.class; do
+              if grep -qx "$c" bridge.list; then echo "present: $c"; else echo "!! MISSING in fat-jar: $c"; exit 1; fi
+            done
+          } 2>&1 | tee bridge-verify.log
 
       - name: Inspect real French .cs3 plugins (links/classes)
         id: inspect
+        if: steps.verify.outcome == 'success'
         continue-on-error: true
         run: bash scripts/inspect_cs3.sh 2>&1 | tee cs3-inspect.log
 
-      # This is the meaningful proof: instantiate the entry plugin, execute
-      # load(), enumerate its registered MainAPI, invoke the real Kotlin
-      # suspend search("Vikings"), then print titles + URLs.
+      # Meaningful proof: instantiate the entry plugin, execute load(),
+      # enumerate its registered MainAPI, invoke the real Kotlin suspend
+      # search("Vikings"), then print titles + URLs.
       - name: Execute real plugins — load() + search("Vikings")
         id: search
+        if: steps.verify.outcome == 'success'
         continue-on-error: true
         run: bash scripts/search_cs3.sh Vikings 2>&1 | tee cs3-search.log
 
-      - name: Publish the .cs3 diagnostic on the PR
-        if: github.event_name == 'pull_request'
+      - name: Publish the diagnostic on the PR
+        if: always() && github.event_name == 'pull_request'
         continue-on-error: true
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        shell: bash
         run: |
           {
-            echo '### Diagnostic .cs3 : chargement + execution reelle'
+            echo "### Diagnostic JVM bridge (${GITHUB_SHA::7})"
             echo
-            echo '#### Liaison des classes'
-            echo '```'
-            tail -c 5000 cs3-inspect.log || true
-            echo '```'
+            echo "build: ${{ steps.build.outcome }} | verify: ${{ steps.verify.outcome }} | inspect: ${{ steps.inspect.outcome }} | search: ${{ steps.search.outcome }}"
             echo
-            echo '#### Plugin.load() + search("Vikings")'
+            echo '#### CS-JAR inventory'
             echo '```'
-            tail -c 9000 cs3-search.log || true
+            sed -n '/CS-ARTIFACT/,/END CS-JAR INVENTORY/p' bridge-build.log 2>/dev/null | head -c 6000 || true
             echo '```'
+            if [ "${{ steps.build.outcome }}" != "success" ]; then
+              echo '#### Build errors'
+              echo '```'
+              grep -nE 'error:|What went wrong|Could not|cannot find symbol|package .* does not exist|FAILURE|!!' bridge-build.log | head -n 60 || true
+              echo '--- tail ---'
+              tail -c 5000 bridge-build.log 2>/dev/null || true
+              echo '```'
+            fi
+            if [ -f bridge-verify.log ]; then echo '#### Fat-jar check'; echo '```'; cat bridge-verify.log; echo '```'; fi
+            if [ -f cs3-inspect.log ]; then echo '#### Liaison des classes'; echo '```'; tail -c 4000 cs3-inspect.log; echo '```'; fi
+            if [ -f cs3-search.log ]; then echo '#### Plugin.load() + search("Vikings")'; echo '```'; tail -c 9000 cs3-search.log; echo '```'; fi
           } > body.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file body.md || true
 
       - name: Upload bridge artifact
+        if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: jvm-bridge-${{ github.run_id }}
           path: |
             src-tauri/resources/jvm-bridge.jar
+            bridge-build.log
+            bridge-verify.log
             cs3-inspect.log
             cs3-search.log
           retention-days: 7
           if-no-files-found: warn
+
+      - name: Fail the job when the bridge did not build
+        if: steps.build.outcome != 'success' || steps.verify.outcome != 'success'
+        run: |
+          echo "JVM bridge build or fat-jar verification failed, see the PR diagnostic comment"
+          exit 1
