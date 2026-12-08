@@ -39,6 +39,7 @@ public final class NetflyBridge {
                 case "inspect" -> handleInspect(req);
                 case "search" -> handleSearch(req);
                 case "searchMany" -> handleSearchMany(req);
+                case "loadLinks" -> handleLoadLinks(req);
                 case "invoke" -> handleInvoke(req);
                 case "quit" -> { ALIVE.set(false); yield ok(id, null); }
                 default -> error(id, "UNKNOWN_ACTION", "Unknown action: " + action, null);
@@ -86,6 +87,18 @@ public final class NetflyBridge {
             synchronized (PROTOCOL_OUT) { PROTOCOL_OUT.println(GSON.toJson(event)); }
         });
         return ok(id, GSON.toJsonTree(result));
+    }
+
+    private static JsonObject handleLoadLinks(JsonObject req) {
+        String pluginPath = req.has("pluginPath") ? req.get("pluginPath").getAsString() : null;
+        String entryClass = req.has("className") ? req.get("className").getAsString() : null;
+        String provider = req.has("provider") ? req.get("provider").getAsString() : null;
+        String data = req.has("data") ? req.get("data").getAsString() : null;
+        String id = opt(req, "id");
+        if (pluginPath == null || pluginPath.isBlank() || data == null || data.isBlank()) return error(id, "MISSING_PARAMS", "loadLinks requires pluginPath and data", null);
+        if (entryClass == null || entryClass.isBlank()) entryClass = PluginLoader.manifestClass(pluginPath);
+        if (entryClass == null || entryClass.isBlank()) return error(id, "INVALID_PLUGIN", "manifest.json has no pluginClassName", null);
+        return ok(id, GSON.toJsonTree(LinkExtractor.loadLinks(pluginPath, entryClass, provider, data)));
     }
 
     private static JsonObject handleInvoke(JsonObject req) {
