@@ -7,6 +7,7 @@ on:
       - "scripts/build_jvm_bridge.sh"
       - "scripts/inspect_cs3.sh"
       - "scripts/search_cs3.sh"
+      - "scripts/stress_cs3.sh"
       - "src-tauri/src/jvm_bridge.rs"
       - "src-tauri/src/lib.rs"
       - ".github/workflows/jvm-bridge.yml"
@@ -17,6 +18,7 @@ on:
       - "scripts/build_jvm_bridge.sh"
       - "scripts/inspect_cs3.sh"
       - "scripts/search_cs3.sh"
+      - "scripts/stress_cs3.sh"
       - "src-tauri/src/jvm_bridge.rs"
       - "src-tauri/src/lib.rs"
       - ".github/workflows/jvm-bridge.yml"
@@ -82,6 +84,12 @@ jobs:
         continue-on-error: true
         run: bash scripts/search_cs3.sh Vikings 2>&1 | tee cs3-search.log
 
+      - name: Stress four plugin families (torrent / ott / richmodel / scraper)
+        id: stress
+        if: steps.verify.outcome == 'success'
+        continue-on-error: true
+        run: bash scripts/stress_cs3.sh Vikings 2>&1 | tee cs3-stress.log
+
       - name: Publish the diagnostic on the PR
         if: always() && github.event_name == 'pull_request'
         continue-on-error: true
@@ -91,7 +99,7 @@ jobs:
           {
             echo "### Diagnostic JVM bridge (${GITHUB_SHA::7})"
             echo
-            echo "build: ${{ steps.build.outcome }} | verify: ${{ steps.verify.outcome }} | inspect: ${{ steps.inspect.outcome }} | search: ${{ steps.search.outcome }}"
+            echo "build: ${{ steps.build.outcome }} | verify: ${{ steps.verify.outcome }} | inspect: ${{ steps.inspect.outcome }} | search: ${{ steps.search.outcome }} | stress: ${{ steps.stress.outcome }}"
             echo
             echo '#### CS-JAR inventory'
             echo '```'
@@ -108,6 +116,7 @@ jobs:
             if [ -f bridge-verify.log ]; then echo '#### Fat-jar check'; echo '```'; cat bridge-verify.log; echo '```'; fi
             if [ -f cs3-inspect.log ]; then echo '#### Liaison des classes'; echo '```'; tail -c 4000 cs3-inspect.log; echo '```'; fi
             if [ -f cs3-search.log ]; then echo '#### Plugin.load() + search("Vikings")'; echo '```'; tail -c 9000 cs3-search.log; echo '```'; fi
+            if [ -f cs3-stress.log ]; then echo '#### Stress 4 familles (torrent / ott / richmodel / scraper)'; echo '```'; tail -c 9000 cs3-stress.log; echo '```'; fi
           } > body.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file body.md || true
 
@@ -123,6 +132,7 @@ jobs:
             bridge-verify.log
             cs3-inspect.log
             cs3-search.log
+            cs3-stress.log
           retention-days: 7
           if-no-files-found: warn
 
