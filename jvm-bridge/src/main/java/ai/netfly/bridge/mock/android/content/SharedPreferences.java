@@ -1,45 +1,41 @@
 package android.content;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
-/** No-op SharedPreferences mock used by CloudStream plugin storage calls. */
-public class SharedPreferences {
-    private final Map<String, Object> store = new HashMap<>();
+/**
+ * Android's SharedPreferences is an interface; plugin bytecode calls it with
+ * invokeinterface, so the mock must be an interface too (a class here raised
+ * IncompatibleClassChangeError in Movix). The in-memory implementation lives in
+ * MockSharedPreferences.
+ */
+public interface SharedPreferences {
+    Map<String, ?> getAll();
+    String getString(String key, String defValue);
+    Set<String> getStringSet(String key, Set<String> defValues);
+    int getInt(String key, int defValue);
+    long getLong(String key, long defValue);
+    float getFloat(String key, float defValue);
+    boolean getBoolean(String key, boolean defValue);
+    boolean contains(String key);
+    Editor edit();
+    void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener);
+    void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener);
 
-    public String getString(String key, String defValue) {
-        return store.containsKey(key) ? String.valueOf(store.get(key)) : defValue;
+    interface OnSharedPreferenceChangeListener {
+        void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key);
     }
 
-    public int getInt(String key, int defValue) {
-        return store.containsKey(key) ? (Integer) store.get(key) : defValue;
-    }
-
-    public boolean getBoolean(String key, boolean defValue) {
-        return store.containsKey(key) ? (Boolean) store.get(key) : defValue;
-    }
-
-    public boolean contains(String key) { return store.containsKey(key); }
-    public Map<String, ?> getAll() { return store; }
-
-    public Editor edit() { return new Editor(store); }
-
-    public static class Editor {
-        private final Map<String, Object> target;
-        Editor(Map<String, Object> target) { this.target = target; }
-        public Editor putString(String key, String value)  { target.put(key, value);  return this; }
-        public Editor putInt(String key, int value)        { target.put(key, value);  return this; }
-        public Editor putBoolean(String key, boolean value){ target.put(key, value);  return this; }
-        public Editor remove(String key)                   { target.remove(key);       return this; }
-        public void apply() {}
-        public boolean commit() { return true; }
-    }
-
-    public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
-    public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
-
-    public interface OnSharedPreferenceChangeListener {
-        void onSharedPreferenceChanged(SharedPreferences prefs, String key);
+    interface Editor {
+        Editor putString(String key, String value);
+        Editor putStringSet(String key, Set<String> values);
+        Editor putInt(String key, int value);
+        Editor putLong(String key, long value);
+        Editor putFloat(String key, float value);
+        Editor putBoolean(String key, boolean value);
+        Editor remove(String key);
+        Editor clear();
+        boolean commit();
+        void apply();
     }
 }
