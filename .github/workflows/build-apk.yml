@@ -104,7 +104,8 @@ jobs:
           echo "=== STEP: android init ===" >> "$LOG"
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
-      - name: Warm Gradle dependency cache with retries
+      - name: Warm Gradle dependency cache (best effort, never fails the job)
+        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
@@ -115,8 +116,8 @@ jobs:
             if ./gradlew help --refresh-dependencies --stacktrace 2>&1 | tee -a "$LOG"; then exit 0; fi
             sleep $((attempt * 20))
           done
-          echo "!! Gradle dependency warm-up failed after 4 attempts" | tee -a "$LOG"
-          exit 1
+          echo "!! Gradle warm-up did not complete (likely Maven Central 429); the build step will retry on its own" | tee -a "$LOG"
+          exit 0
       - name: Generate icons from the official Netfly logo (after init)
         shell: bash
         env:
