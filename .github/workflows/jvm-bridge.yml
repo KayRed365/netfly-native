@@ -8,6 +8,7 @@ on:
       - "scripts/inspect_cs3.sh"
       - "scripts/search_cs3.sh"
       - "scripts/stress_cs3.sh"
+      - "scripts/probe_netmirror.sh"
       - "src-tauri/src/jvm_bridge.rs"
       - "src-tauri/src/lib.rs"
       - ".github/workflows/jvm-bridge.yml"
@@ -19,6 +20,7 @@ on:
       - "scripts/inspect_cs3.sh"
       - "scripts/search_cs3.sh"
       - "scripts/stress_cs3.sh"
+      - "scripts/probe_netmirror.sh"
       - "src-tauri/src/jvm_bridge.rs"
       - "src-tauri/src/lib.rs"
       - ".github/workflows/jvm-bridge.yml"
@@ -43,9 +45,6 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      # The build step never aborts the job by itself: before this change a
-      # failure here skipped every later step, so the CS-JAR inventory and the
-      # Gradle error were never posted and the failure stayed blind.
       - name: Build dex2jvm and bridge
         id: build
         continue-on-error: true
@@ -75,14 +74,19 @@ jobs:
         continue-on-error: true
         run: bash scripts/inspect_cs3.sh 2>&1 | tee cs3-inspect.log
 
-      # Meaningful proof: instantiate the entry plugin, execute load(),
-      # enumerate its registered MainAPI, invoke the real Kotlin suspend
-      # search("Vikings"), then print titles + URLs.
       - name: Execute real plugins — load() + search("Vikings")
         id: search
         if: steps.verify.outcome == 'success'
         continue-on-error: true
         run: bash scripts/search_cs3.sh Vikings 2>&1 | tee cs3-search.log
+
+      # Probe NetMirror HTTP chain BEFORE the stress test so the diagnostic
+      # tells us exactly where it dies (dead domain / 4xx / HTML body / etc).
+      - name: Probe NetMirror HTTP chain (checknewtv + newtv/search)
+        id: probe_nm
+        if: steps.verify.outcome == 'success'
+        continue-on-error: true
+        run: bash scripts/probe_netmirror.sh Vikings 2>&1 | tee netmirror-probe.log
 
       - name: Stress four plugin families (torrent / ott / richmodel / scraper)
         id: stress
@@ -99,7 +103,7 @@ jobs:
           {
             echo "### Diagnostic JVM bridge (${GITHUB_SHA::7})"
             echo
-            echo "build: ${{ steps.build.outcome }} | verify: ${{ steps.verify.outcome }} | inspect: ${{ steps.inspect.outcome }} | search: ${{ steps.search.outcome }} | stress: ${{ steps.stress.outcome }}"
+            echo "build: ${{ steps.build.outcome }} | verify: ${{ steps.verify.outcome }} | inspect: ${{ steps.inspect.outcome }} | search: ${{ steps.search.outcome }} | probe_nm: ${{ steps.probe_nm.outcome }} | stress: ${{ steps.stress.outcome }}"
             echo
             echo '#### CS-JAR inventory'
             echo '```'
@@ -116,6 +120,7 @@ jobs:
             if [ -f bridge-verify.log ]; then echo '#### Fat-jar check'; echo '```'; cat bridge-verify.log; echo '```'; fi
             if [ -f cs3-inspect.log ]; then echo '#### Liaison des classes'; echo '```'; tail -c 4000 cs3-inspect.log; echo '```'; fi
             if [ -f cs3-search.log ]; then echo '#### Plugin.load() + search("Vikings")'; echo '```'; tail -c 9000 cs3-search.log; echo '```'; fi
+            if [ -f netmirror-probe.log ]; then echo '#### Probe NetMirror HTTP'; echo '```'; cat netmirror-probe.log; echo '```'; fi
             if [ -f cs3-stress.log ]; then echo '#### Stress 4 familles (torrent / ott / richmodel / scraper)'; echo '```'; tail -c 9000 cs3-stress.log; echo '```'; fi
           } > body.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file body.md || true
@@ -132,6 +137,7 @@ jobs:
             bridge-verify.log
             cs3-inspect.log
             cs3-search.log
+            netmirror-probe.log
             cs3-stress.log
           retention-days: 7
           if-no-files-found: warn
