@@ -1,21 +1,46 @@
 package com.lagradost.cloudstream3;
 
-/**
- * Desktop mock of CloudStream's MainAPI: the provider a plugin registers.
- *
- * <p>Only the fields the registration path reads are modelled. Scraping
- * methods are deliberately absent: a plugin subclass carries its own
- * implementations, and the bridge calls them reflectively.
- */
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import kotlin.coroutines.Continuation;
+
+/** Desktop ABI mirror of CloudStream's MainAPI base provider. */
 public abstract class MainAPI {
-    public String name = "";
-    public String mainUrl = "";
-    public String sourcePlugin = null;
-    public String lang = "en";
-    public boolean hasMainPage = false;
-    public boolean hasQuickSearch = false;
-    public boolean hasDownloadSupport = true;
+    private String name = "NONE";
+    private String mainUrl = "NONE";
+    private String sourcePlugin = null;
+    private String storedCredentials = null;
+    private String lang = "en";
+    private boolean canBeOverridden = true;
+    private boolean hasMainPage = false;
+    private boolean hasQuickSearch = false;
+    private boolean hasDownloadSupport = true;
+    private List<MainPageData> mainPage = new ArrayList<>();
+    private Set<TvType> supportedTypes = new LinkedHashSet<>();
 
     public String getName() { return name; }
+    public void setName(String v) { name = v; }
     public String getMainUrl() { return mainUrl; }
+    public void setMainUrl(String v) { mainUrl = v; }
+    public String getSourcePlugin() { return sourcePlugin; }
+    public void setSourcePlugin(String v) { sourcePlugin = v; }
+    public String getStoredCredentials() { return storedCredentials; }
+    public void setStoredCredentials(String v) { storedCredentials = v; }
+    public String getLang() { return lang; }
+    public void setLang(String v) { lang = v; }
+    public boolean getCanBeOverridden() { return canBeOverridden; }
+    public void setCanBeOverridden(boolean v) { canBeOverridden = v; }
+    public boolean getHasMainPage() { return hasMainPage; }
+    public boolean getHasQuickSearch() { return hasQuickSearch; }
+    public boolean getHasDownloadSupport() { return hasDownloadSupport; }
+    public List<MainPageData> getMainPage() { return mainPage; }
+    public Set<TvType> getSupportedTypes() { return supportedTypes; }
+
+    public Object search(String query, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object search(String query, int page, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object quickSearch(String query, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object getMainPage(int page, MainPageRequest request, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object load(String url, Continuation<?> c) { throw new UnsupportedOperationException(); }
 }

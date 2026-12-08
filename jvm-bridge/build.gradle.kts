@@ -12,9 +12,6 @@ java {
     }
 }
 
-// Without a repository Gradle cannot resolve Gson/jsoup, and the build dies
-// before compiling a single class. dex2jvm itself is a local file (built from
-// source in CI by scripts/build_jvm_bridge.sh), so it needs no repository.
 repositories {
     mavenCentral()
 }
@@ -32,9 +29,16 @@ dependencies {
     implementation("com.google.code.gson:gson:2.11.0")
 
     // CloudStream plugins call response.document / response.parsed (Jsoup).
-    // NativeResponse.java imports org.jsoup.*: without this the compile fails
-    // with "package org.jsoup does not exist" (seen in the Windows CI log).
     implementation("org.jsoup:jsoup:1.18.1")
+
+    // A .cs3 is Kotlin bytecode. Its classes reference kotlin.jvm.internal.*,
+    // kotlin.Unit, kotlin.coroutines.Continuation and kotlinx.coroutines.*.
+    // These are pure-JVM libraries with no Android dependency, so we ship the
+    // REAL ones rather than mocking them: a hand-written mock of the coroutine
+    // state machine would be wrong in subtle ways and suspend calls would
+    // deadlock or return null instead of a value.
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
 }
 
 // Produce a single executable fat-jar so Rust can ship it under resources/jvm-bridge.jar
@@ -42,7 +46,7 @@ tasks.jar {
     archiveFileName = "jvm-bridge.jar"
     manifest { attributes["Main-Class"] = "ai.netfly.bridge.NetflyBridge" }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/9/module-info.class")
     from(configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) })
 }
 

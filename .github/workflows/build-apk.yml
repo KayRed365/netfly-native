@@ -35,7 +35,6 @@ jobs:
           echo "runner: $(uname -a)" > "$LOG"
           echo "commit: ${GITHUB_SHA::7} event: ${{ github.event_name }}" >> "$LOG"
           cat "$LOG"
-
       - uses: actions/checkout@v4
         with:
           clean: false
@@ -46,7 +45,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-
       - name: Resolve Android SDK, NDK and binutils
         shell: bash
         run: |
@@ -55,92 +53,49 @@ jobs:
             echo "=== STEP: resolve sdk/ndk ==="
             SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
             NDK="${ANDROID_NDK_LATEST_HOME:-}"
-            if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-              NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
-            fi
+            if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"; fi
             BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
             echo "SDK: $SDK  NDK: $NDK"
             test -x "$BIN/llvm-ar"
             mkdir -p "$HOME/.local/bin"
             for arch in aarch64-linux-android armv7a-linux-androideabi arm-linux-androideabi; do
-              for t in ar ranlib nm strip objcopy; do
-                ln -sf "$BIN/llvm-$t" "$HOME/.local/bin/$arch-$t"
-              done
+              for t in ar ranlib nm strip objcopy; do ln -sf "$BIN/llvm-$t" "$HOME/.local/bin/$arch-$t"; done
             done
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-            echo "$BIN" >> "$GITHUB_PATH"
-            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-            echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-            echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
-            echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
-            echo "RANLIB_aarch64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
-            echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"
-            echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
-            echo "AR_armv7_linux_androideabi=$BIN/llvm-ar" >> "$GITHUB_ENV"
-            echo "RANLIB_armv7_linux_androideabi=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
-            echo "CC_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang" >> "$GITHUB_ENV"
-            echo "CXX_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang++" >> "$GITHUB_ENV"
-            BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
-            echo "Build tools: $BT"
-            echo "$BT" >> "$GITHUB_PATH"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"; echo "$BIN" >> "$GITHUB_PATH"
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"; echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"; echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+            echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"; echo "RANLIB_aarch64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
+            echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android24-clang" >> "$GITHUB_ENV"; echo "CXX_aarch64_linux_android=$BIN/aarch64-linux-android24-clang++" >> "$GITHUB_ENV"
+            echo "AR_armv7_linux_androideabi=$BIN/llvm-ar" >> "$GITHUB_ENV"; echo "RANLIB_armv7_linux_androideabi=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
+            echo "CC_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang" >> "$GITHUB_ENV"; echo "CXX_armv7_linux_androideabi=$BIN/armv7a-linux-androideabi24-clang++" >> "$GITHUB_ENV"
+            BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"; echo "Build tools: $BT"; echo "$BT" >> "$GITHUB_PATH"
           } 2>&1 | tee -a "$LOG"
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-
       - name: Set build version
         shell: bash
         run: |
           VERSION="0.1.${{ github.run_number }}"
-          node -e "
-            const fs = require('fs');
-            const v = '$VERSION';
-            const pj = JSON.parse(fs.readFileSync('package.json','utf8')); pj.version = v;
-            fs.writeFileSync('package.json', JSON.stringify(pj, null, 2));
-            const tc = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')); tc.version = v;
-            fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(tc, null, 2));
-            let ct = fs.readFileSync('src-tauri/Cargo.toml','utf8');
-            ct = ct.replace(/^version = \".*\"/m, 'version = \"' + v + '\"');
-            fs.writeFileSync('src-tauri/Cargo.toml', ct);
-            console.log('version set to', v);
-          " 2>&1 | tee -a "$LOG"
-
+          node -e "const fs=require('fs');const v='$VERSION';const pj=JSON.parse(fs.readFileSync('package.json','utf8'));pj.version=v;fs.writeFileSync('package.json',JSON.stringify(pj,null,2));const tc=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8'));tc.version=v;fs.writeFileSync('src-tauri/tauri.conf.json',JSON.stringify(tc,null,2));let ct=fs.readFileSync('src-tauri/Cargo.toml','utf8');ct=ct.replace(/^version = \".*\"/m,'version = \"'+v+'\"');fs.writeFileSync('src-tauri/Cargo.toml',ct);console.log('version set to',v);" 2>&1 | tee -a "$LOG"
       - name: Install dependencies
         shell: bash
         run: |
           set -o pipefail
           echo "=== STEP: npm install ===" >> "$LOG"
           npm install 2>&1 | tail -n 30 | tee -a "$LOG"
-
       - name: Prepare signing keystore
         shell: bash
         run: |
           set -o pipefail
           {
-            echo "=== STEP: keystore ==="
-            mkdir -p "$HOME/.netfly"
-            KS="$HOME/.netfly/netfly.keystore"
-            if [ -n "${ANDROID_KEYSTORE:-}" ]; then
-              echo "using ANDROID_KEYSTORE secret (fixed signature)"
-              echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"
-              PW="${ANDROID_KEYSTORE_PASSWORD}"
-            else
-              echo "!! no ANDROID_KEYSTORE secret, generating a throwaway key"
-              PW="netfly-release-key"
-              keytool -genkeypair -v -keystore "$KS" -alias netfly \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -storepass "$PW" -keypass "$PW" \
-                -dname "CN=Netfly, OU=Native, O=Netfly, L=Paris, C=FR" 2>&1 | tail -n 3
-            fi
-            echo "NETFLY_KEYSTORE=$KS" >> "$GITHUB_ENV"
-            echo "::add-mask::$PW"
-            echo "NETFLY_KEYSTORE_PW=$PW" >> "$GITHUB_ENV"
+            echo "=== STEP: keystore ==="; mkdir -p "$HOME/.netfly"; KS="$HOME/.netfly/netfly.keystore"
+            if [ -n "${ANDROID_KEYSTORE:-}" ]; then echo "using ANDROID_KEYSTORE secret (fixed signature)"; echo "$ANDROID_KEYSTORE" | base64 -d > "$KS"; PW="${ANDROID_KEYSTORE_PASSWORD}";
+            else echo "!! no ANDROID_KEYSTORE secret, generating a throwaway key"; PW="netfly-release-key"; keytool -genkeypair -v -keystore "$KS" -alias netfly -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PW" -keypass "$PW" -dname "CN=Netfly, OU=Native, O=Netfly, L=Paris, C=FR" 2>&1 | tail -n 3; fi
+            echo "NETFLY_KEYSTORE=$KS" >> "$GITHUB_ENV"; echo "::add-mask::$PW"; echo "NETFLY_KEYSTORE_PW=$PW" >> "$GITHUB_ENV"
           } 2>&1 | tee -a "$LOG"
-
       - name: Tauri Android init
         shell: bash
         run: |
@@ -148,10 +103,6 @@ jobs:
           echo "=== STEP: android init ===" >> "$LOG"
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
-
-      # IMPORTANT: icons must be generated AFTER `tauri android init`.
-      # init recreates src-tauri/gen/android with Tauri's default launcher icons,
-      # which is why the phone showed a generic icon instead of the Netfly logo.
       - name: Generate icons from the official Netfly logo (after init)
         shell: bash
         env:
@@ -159,64 +110,38 @@ jobs:
         run: |
           set -o pipefail
           {
-            echo "=== STEP: icons (post-init) ==="
-            bash scripts/fetch_official_logo.sh
-            if [ ! -s netfly-logo.svg ]; then
-              echo "!! official logo not fetched, cannot brand the APK"
-              exit 1
-            fi
+            echo "=== STEP: icons (post-init) ==="; bash scripts/fetch_official_logo.sh
+            if [ ! -s netfly-logo.svg ]; then echo "!! official logo not fetched, cannot brand the APK"; exit 1; fi
             npx tauri icon netfly-logo.svg
             RES=src-tauri/gen/android/app/src/main/res
-            # Belt and braces: copy Tauri's android output into every mipmap folder
-            if [ -d src-tauri/icons/android ]; then
-              cp -r src-tauri/icons/android/* "$RES"/ || true
-            fi
-            # Remove adaptive-icon XMLs that would point at the default foreground
+            if [ -d src-tauri/icons/android ]; then cp -r src-tauri/icons/android/* "$RES"/ || true; fi
             find "$RES" -path '*mipmap-anydpi*' -name 'ic_launcher*.xml' -print -delete || true
-            echo "--- launcher icons now in the APK project ---"
-            find "$RES" -name 'ic_launcher*' | sort
+            echo "--- launcher icons now in the APK project ---"; find "$RES" -name 'ic_launcher*' | sort
             sha256sum "$RES"/mipmap-xxxhdpi/ic_launcher.png src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png 2>/dev/null || true
             cp "$RES"/mipmap-xxxhdpi/ic_launcher.png android-launcher-preview.png 2>/dev/null || true
           } 2>&1 | tee -a "$LOG"
-
       - name: Restrict ABIs (safe patch, reverted if it breaks the file)
         continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
           {
-            echo "=== STEP: abi filters ==="
-            F=src-tauri/gen/android/app/build.gradle.kts
-            cp "$F" "$F.bak"
+            echo "=== STEP: abi filters ==="; F=src-tauri/gen/android/app/build.gradle.kts; cp "$F" "$F.bak"
             python3 - "$F" <<'PY'
           import re, sys
-          p = sys.argv[1]
-          s = open(p, encoding="utf-8").read()
-          if "abiFilters" in s:
-              print("abiFilters already present, nothing to do")
+          p=sys.argv[1]; s=open(p,encoding="utf-8").read()
+          if "abiFilters" in s: print("abiFilters already present, nothing to do")
           else:
-              m = re.search(r"defaultConfig\s*\{", s)
-              if not m:
-                  print("!! defaultConfig block not found, leaving the file untouched")
+              m=re.search(r"defaultConfig\s*\{",s)
+              if not m: print("!! defaultConfig block not found, leaving the file untouched")
               else:
-                  i = m.end()
-                  s = s[:i] + '\n        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }' + s[i:]
-                  if s.count("{") == s.count("}"):
-                      open(p, "w", encoding="utf-8").write(s)
-                      print("abiFilters injected")
-                  else:
-                      print("!! unbalanced braces after patch, not writing")
+                  i=m.end(); s=s[:i]+'\n        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }'+s[i:]
+                  if s.count("{")==s.count("}"): open(p,"w",encoding="utf-8").write(s); print("abiFilters injected")
+                  else: print("!! unbalanced braces after patch, not writing")
           PY
-            if ! python3 -c "
-          s=open('$F',encoding='utf-8').read()
-          raise SystemExit(0 if s.count('{')==s.count('}') else 1)
-          "; then
-              echo "!! patched file looks broken, restoring the original"
-              mv "$F.bak" "$F"
-            fi
+            if ! python3 -c "s=open('$F',encoding='utf-8').read();raise SystemExit(0 if s.count('{')==s.count('}') else 1)"; then echo "!! patched file looks broken, restoring the original"; mv "$F.bak" "$F"; fi
             grep -n 'abiFilters' "$F" || echo "(no abiFilters in the final file)"
           } 2>&1 | tee -a "$LOG"
-
       - name: Build APK (release first, debug as a last resort)
         id: build
         continue-on-error: true
@@ -224,26 +149,12 @@ jobs:
         run: |
           echo "=== STEP: tauri android build ===" >> "$LOG"
           MODE=none
-
           echo "--- attempt 1: release, aarch64 ---" | tee -a "$LOG"
           npx tauri android build --apk --target aarch64 --ci 2>&1 | tee -a "$LOG"
           [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-arm64
-
-          if [ "$MODE" = none ]; then
-            echo "--- attempt 2: release, split per abi ---" | tee -a "$LOG"
-            npx tauri android build --apk --split-per-abi --target aarch64 armv7 --ci 2>&1 | tee -a "$LOG"
-            [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-split
-          fi
-
-          if [ "$MODE" = none ]; then
-            echo "--- attempt 3: debug, aarch64 ---" | tee -a "$LOG"
-            npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"
-            [ "${PIPESTATUS[0]}" = 0 ] && MODE=debug-arm64
-          fi
-
-          echo "build mode: $MODE" | tee -a "$LOG"
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-
+          if [ "$MODE" = none ]; then echo "--- attempt 2: release, split per abi ---" | tee -a "$LOG"; npx tauri android build --apk --split-per-abi --target aarch64 armv7 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-split; fi
+          if [ "$MODE" = none ]; then echo "--- attempt 3: debug, aarch64 ---" | tee -a "$LOG"; npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] && MODE=debug-arm64; fi
+          echo "build mode: $MODE" | tee -a "$LOG"; echo "mode=$MODE" >> "$GITHUB_OUTPUT"
       - name: Sign and collect APKs
         id: collect
         if: always()
@@ -251,72 +162,26 @@ jobs:
         run: |
           set -o pipefail
           {
-            echo "=== STEP: sign + collect apk (mode ${{ steps.build.outputs.mode }}) ==="
-            mkdir -p out raw
-            find src-tauri/gen/android -name '*.apk' -print -exec cp {} raw/ \; 2>/dev/null || true
-            ls -la raw || true
-            if ! ls raw/*.apk >/dev/null 2>&1; then
-              echo "!! no apk produced at all"
-              echo "has_apk=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+            echo "=== STEP: sign + collect apk (mode ${{ steps.build.outputs.mode }}) ==="; mkdir -p out raw
+            find src-tauri/gen/android -name '*.apk' -print -exec cp {} raw/ \; 2>/dev/null || true; ls -la raw || true
+            if ! ls raw/*.apk >/dev/null 2>&1; then echo "!! no apk produced at all"; echo "has_apk=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             V="$(node -p "require('./package.json').version")"
             for f in raw/*.apk; do
-              [ -f "$f" ] || continue
-              case "$f" in *-aligned.apk) continue ;; esac
-              base="$(basename "$f" .apk)"
-              case "$base" in
-                *arm64*|*aarch64*) abi="arm64" ;;
-                *armeabi*|*armv7*)  abi="arm32" ;;
-                *)                  abi="arm64" ;;
-              esac
-              aligned="raw/${base}-aligned.apk"
-              zipalign -p -f 4 "$f" "$aligned" || cp "$f" "$aligned"
-              target="out/netfly_${V}_${abi}.apk"
-              if apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly \
-                   --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" \
-                   --out "$target" "$aligned"; then
-                apksigner verify --print-certs "$target" | grep -E 'SHA-256|DN' && echo "signed: $target"
-              else
-                echo "!! apksigner failed on $f, keeping the build's own signature"
-                cp "$f" "$target"
-              fi
+              [ -f "$f" ] || continue; case "$f" in *-aligned.apk) continue ;; esac
+              base="$(basename "$f" .apk)"; case "$base" in *arm64*|*aarch64*) abi="arm64" ;; *armeabi*|*armv7*) abi="arm32" ;; *) abi="arm64" ;; esac
+              aligned="raw/${base}-aligned.apk"; zipalign -p -f 4 "$f" "$aligned" || cp "$f" "$aligned"; target="out/netfly_${V}_${abi}.apk"
+              if apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" --out "$target" "$aligned"; then apksigner verify --print-certs "$target" | grep -E 'SHA-256|DN' && echo "signed: $target"; else echo "!! apksigner failed on $f, keeping the build's own signature"; cp "$f" "$target"; fi
             done
-            # stable alias, never changes name between builds
-            first="$(ls out/*_arm64.apk 2>/dev/null | head -n1)"
-            [ -n "$first" ] && cp "$first" out/netfly-latest-arm64.apk
-            [ -f android-launcher-preview.png ] && cp android-launcher-preview.png out/
-            rm -f out/*.idsig
-            echo "--- final sizes ---"
-            for f in out/*.apk; do
-              sz=$(stat -c%s "$f"); mb=$(( sz / 1024 / 1024 ))
-              echo "$f : ${mb} MB"
-            done
+            first="$(ls out/*_arm64.apk 2>/dev/null | head -n1)"; [ -n "$first" ] && cp "$first" out/netfly-latest-arm64.apk
+            [ -f android-launcher-preview.png ] && cp android-launcher-preview.png out/; rm -f out/*.idsig
+            echo "--- final sizes ---"; for f in out/*.apk; do sz=$(stat -c%s "$f"); mb=$((sz/1024/1024)); echo "$f : ${mb} MB"; done
             echo "has_apk=true" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee -a "$LOG"
-
       - name: Build latest-android.json
         if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          node -e "
-            const fs = require('fs');
-            const version = JSON.parse(fs.readFileSync('package.json','utf8')).version;
-            const files = fs.readdirSync('out').filter(f => f.endsWith('.apk') && !f.includes('latest'));
-            const apk = files.find(f => f.includes('arm64')) || files[0];
-            const r2 = (process.env.R2_PUBLIC_URL || '').replace(/\/+\$/, '');
-            const base = r2 ? r2 + '/android/' : 'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';
-            const manifest = {
-              version,
-              notes: 'Netfly native ' + version + ' (Android)',
-              pub_date: new Date().toISOString(),
-              url: base + encodeURIComponent(apk),
-              variants: files.map(f => ({ abi: f.includes('arm32') ? 'armeabi-v7a' : 'arm64-v8a', url: base + encodeURIComponent(f) }))
-            };
-            fs.writeFileSync('out/latest-android.json', JSON.stringify(manifest, null, 2));
-            console.log(JSON.stringify(manifest, null, 2));
-          "
-
+          node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'').replace(/\/+\$/,'');const base=r2?r2+'/android/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));console.log(JSON.stringify(manifest,null,2));"
       - name: Publish to GitHub Release (mirror)
         if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
@@ -328,14 +193,8 @@ jobs:
           gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main." --latest
           gh release upload native-latest out/* --clobber
           V="$(node -p "require('./package.json').version")"
-          gh release view native-latest --json assets -q '.assets[].name' \
-            | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do
-                echo "deleting stale asset: $name"
-                gh release delete-asset native-latest "$name" --yes || true
-              done
-          echo "--- assets now in the release ---"
-          gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
-
+          gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do echo "deleting stale asset: $name"; gh release delete-asset native-latest "$name" --yes || true; done
+          echo "--- assets now in the release ---"; gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
       - name: Upload to Cloudflare R2 (primary)
         if: always() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
         continue-on-error: true
@@ -348,11 +207,8 @@ jobs:
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
           set -o pipefail
-          for f in out/*.apk; do
-            aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive
-          done
+          for f in out/*.apk; do aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive; done
           [ -f out/latest-android.json ] && aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache"
-
       - name: Always publish the build log as an artifact
         if: always()
         continue-on-error: true
@@ -362,7 +218,6 @@ jobs:
           path: apk.log
           retention-days: 3
           if-no-files-found: warn
-
       - name: Post log to PR, fail the job when no APK came out
         if: always() && steps.collect.outputs.has_apk != 'true'
         shell: bash
@@ -370,14 +225,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PR="${{ github.event.pull_request.number }}"
-          {
-            echo "### build-apk: no APK produced (${{ github.event_name }}, ${GITHUB_SHA::7})"
-            echo '```'
-            grep -nE 'error|FAILURE|What went wrong|Execution failed' "$LOG" | tail -n 40 || true
-            echo '--- tail ---'
-            tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"
-            echo '```'
-          } > body.md
+          { echo "### build-apk: no APK produced (${{ github.event_name }}, ${GITHUB_SHA::7})"; echo '```'; grep -nE 'error|FAILURE|What went wrong|Execution failed' "$LOG" | tail -n 40 || true; echo '--- tail ---'; tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"; echo '```'; } > body.md
           cat body.md
           if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || true; fi
           exit 1

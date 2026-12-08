@@ -1,0 +1,132 @@
+package ai.netfly.bridge;
+
+import com.lagradost.cloudstream3.APIHolder;
+import com.lagradost.cloudstream3.MainAPI;
+
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Loads a real .cs3 plugin, calls load(), then executes search(query). */
+final class PluginExecutor {
+    private PluginExecutor() {}
+
+    static Map<String, Object> loadPlugin(String cs3Path, String entryClass) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("pluginClassName", entryClass);
+        int before = APIHolder.allProviders.size();
+        try {
+            ClassLoader loader = PluginLoader.sessionFor(cs3Path).loader();
+            Class<?> cls = loader.loadClass(entryClass);
+            Object instance = cls.getDeclaredConstructor().newInstance();
+            try {
+                Field f = findField(cls, "filename");
+                if (f != null) { f.setAccessible(true); f.set(instance, cs3Path); }
+            } catch (Exception ignored) {}
+            out.put("instantiated", true);
+            Method load = SuspendCaller.find(cls, "load", 0);
+            if (load == null) {
+                out.put("stage", "load"); out.put("ok", false);
+                out.put("error", "no load() method on " + entryClass); return out;
+            }
+            SuspendCaller.call(instance, load);
+            out.put("stage", "loaded");
+            List<Map<String, Object>> providers = new ArrayList<>();
+            for (int i = before; i < APIHolder.allProviders.size(); i++) {
+                MainAPI api = APIHolder.allProviders.get(i);
+                Map<String, Object> p = new LinkedHashMap<>();
+                p.put("name", api.getName());
+                p.put("mainUrl", api.getMainUrl());
+                p.put("lang", api.getLang());
+                p.put("className", api.getClass().getName());
+                p.put("hasMainPage", api.getHasMainPage());
+                providers.add(p);
+            }
+            out.put("providers", providers);
+            out.put("providerCount", providers.size());
+            out.put("extractorCount", APIHolder.extractorApis.size());
+            out.put("ok", true);
+        } catch (Throwable t) { fail(out, "load", t); }
+        return out;
+    }
+
+    static Map<String, Object> search(String cs3Path, String entryClass, String providerName, String query) {
+        int before = APIHolder.allProviders.size();
+        Map<String, Object> out = loadPlugin(cs3Path, entryClass);
+        if (!Boolean.TRUE.equals(out.get("ok"))) return out;
+        MainAPI target = null;
+        for (int i = before; i < APIHolder.allProviders.size(); i++) {
+            MainAPI api = APIHolder.allProviders.get(i);
+            if (providerName == null || providerName.equalsIgnoreCase(api.getName())) { target = api; break; }
+        }
+        if (target == null) {
+            out.put("stage", "search"); out.put("ok", false);
+            out.put("error", "no provider named " + providerName); return out;
+        }
+        out.put("searchProvider", target.getName()); out.put("query", query);
+        try {
+            Class<?> cls = target.getClass();
+            Method m = SuspendCaller.find(cls, "search", 2);
+            Object raw; long t0 = System.currentTimeMillis();
+            if (m != null) raw = SuspendCaller.call(target, m, query, 1);
+            else {
+                m = SuspendCaller.find(cls, "search", 1);
+                if (m == null) {
+                    out.put("stage", "search"); out.put("ok", false);
+                    out.put("error", "provider has no search(String[,int]) method"); return out;
+                }
+                raw = SuspendCaller.call(target, m, query);
+            }
+            out.put("searchMs", System.currentTimeMillis() - t0);
+            out.put("rawType", raw == null ? null : raw.getClass().getName());
+            List<Map<String, Object>> results = describeResults(raw);
+            out.put("results", results); out.put("resultCount", results.size());
+            out.put("stage", "searched"); out.put("ok", true);
+        } catch (Throwable t) { fail(out, "search", t); }
+        return out;
+    }
+
+    private static List<Map<String, Object>> describeResults(Object raw) {
+        List<Map<String, Object>> out = new ArrayList<>(); if (raw == null) return out;
+        Object listLike = raw;
+        if (!(raw instanceof Iterable)) {
+            for (String name : new String[]{"getList", "getItems", "getResults", "component1"}) {
+                try { Method g = raw.getClass().getMethod(name); g.setAccessible(true); Object v = g.invoke(raw); if (v instanceof Iterable) { listLike = v; break; } }
+                catch (Exception ignored) {}
+            }
+        }
+        if (!(listLike instanceof Iterable<?> it)) return out;
+        for (Object item : it) {
+            if (item == null) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", item.getClass().getSimpleName());
+            m.put("name", readString(item, "getName", "name"));
+            m.put("url", readString(item, "getUrl", "url"));
+            m.put("posterUrl", readString(item, "getPosterUrl", "posterUrl"));
+            out.add(m); if (out.size() >= 25) break;
+        }
+        return out;
+    }
+
+    private static String readString(Object target, String getter, String field) {
+        try { Method g = target.getClass().getMethod(getter); g.setAccessible(true); Object v = g.invoke(target); if (v != null) return String.valueOf(v); } catch (Exception ignored) {}
+        try { Field f = findField(target.getClass(), field); if (f != null) { f.setAccessible(true); Object v = f.get(target); if (v != null) return String.valueOf(v); } } catch (Exception ignored) {}
+        return null;
+    }
+    private static Field findField(Class<?> cls, String name) {
+        Class<?> c = cls; while (c != null && c != Object.class) { try { return c.getDeclaredField(name); } catch (NoSuchFieldException ignored) {} c = c.getSuperclass(); } return null;
+    }
+    private static void fail(Map<String, Object> out, String stage, Throwable t) {
+        out.put("stage", stage); out.put("ok", false); out.put("errorType", t.getClass().getName()); out.put("error", String.valueOf(t.getMessage()));
+        List<String> chain = new ArrayList<>(); Throwable c = t.getCause();
+        while (c != null && chain.size() < 5) { chain.add(c.getClass().getName() + ": " + c.getMessage()); c = c.getCause(); }
+        out.put("causes", chain);
+        for (Throwable x = t; x != null; x = x.getCause()) if (x instanceof NoClassDefFoundError || x instanceof ClassNotFoundException) { out.put("missingClass", String.valueOf(x.getMessage()).replace('/', '.')); break; }
+        StringWriter sw = new StringWriter(); t.printStackTrace(new PrintWriter(sw)); String trace = sw.toString(); out.put("trace", trace.length() > 2500 ? trace.substring(0, 2500) : trace);
+    }
+}
