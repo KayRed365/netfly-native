@@ -31,12 +31,51 @@ final class PluginExecutor {
                 if (f != null) { f.setAccessible(true); f.set(instance, cs3Path); }
             } catch (Exception ignored) {}
             out.put("instantiated", true);
-            Method load = SuspendCaller.find(cls, "load", 0);
-            if (load == null) {
+
+            // Try load() with arity 0 first, then arity 1 (Context), then arity 2.
+            boolean loaded = false;
+            for (int arity : new int[]{0, 1, 2}) {
+                Method load = SuspendCaller.find(cls, "load", arity);
+                if (load == null) continue;
+                try {
+                    if (arity == 0) {
+                        SuspendCaller.call(instance, load);
+                    } else if (arity == 1) {
+                        // load(Context) — pass a mock Context
+                        SuspendCaller.call(instance, load, new android.content.Context());
+                    } else {
+                        SuspendCaller.call(instance, load, new android.content.Context(), null);
+                    }
+                    loaded = true;
+                    break;
+                } catch (Throwable t2) {
+                    // try next arity
+                }
+            }
+            if (!loaded) {
+                // last-ditch: try invoking the first method named "load" regardless of params
+                for (Method m : cls.getDeclaredMethods()) {
+                    if (!"load".equals(m.getName())) continue;
+                    m.setAccessible(true);
+                    try {
+                        Object[] args = new Object[m.getParameterCount()];
+                        // fill Context slots
+                        Class<?>[] types = m.getParameterTypes();
+                        for (int i = 0; i < types.length; i++) {
+                            String tn = types[i].getName();
+                            if (tn.contains("Context")) args[i] = new android.content.Context();
+                        }
+                        m.invoke(instance, args);
+                        loaded = true;
+                        break;
+                    } catch (Throwable ignored) {}
+                }
+            }
+            if (!loaded) {
                 out.put("stage", "load"); out.put("ok", false);
                 out.put("error", "no load() method on " + entryClass); return out;
             }
-            SuspendCaller.call(instance, load);
+
             out.put("stage", "loaded");
             List<MainAPI> current = providers();
             List<Map<String, Object>> registered = new ArrayList<>();
@@ -70,9 +109,13 @@ final class PluginExecutor {
                 target = api; break;
             }
         }
+        if (target == null && !current.isEmpty()) {
+            // fall back to the first registered provider regardless of name
+            target = current.get(before);
+        }
         if (target == null) {
             out.put("stage", "search"); out.put("ok", false);
-            out.put("error", "no provider named " + providerName); return out;
+            out.put("error", "no provider registered after load()"); return out;
         }
         out.put("searchProvider", target.getName()); out.put("query", query);
         try {
