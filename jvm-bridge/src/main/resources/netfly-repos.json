@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "updated": "2026-12-08",
+  "note": "Meta-plugin manifest for Netfly. 'repos' are the CloudStream repo.json URLs offered in settings. 'domains' maps a provider name (case-insensitive) to a live base URL that overrides its mainUrl at runtime (Clone Site). Refreshed daily by .github/workflows/check-domains.yml. NetMirror is intentionally absent: it resolves its base dynamically and ignores mainUrl.",
+  "repos": [
+    "https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json",
+    "https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json",
+    "https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json",
+    "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+    "https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json",
+    "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json",
+    "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json"
+  ],
+  "domains": {}
+}

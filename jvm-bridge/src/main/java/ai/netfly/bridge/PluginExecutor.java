@@ -64,17 +64,24 @@ final class PluginExecutor {
             out.put("stage", "loaded");
             List<MainAPI> current = providers();
             List<Map<String, Object>> registered = new ArrayList<>();
+            Map<String, String> overrides = new LinkedHashMap<>();
             for (int i = before; i < current.size(); i++) {
                 MainAPI api = current.get(i);
+                String override = CloneSite.applyTo(api);
                 Map<String, Object> p = new LinkedHashMap<>();
                 p.put("name", api.getName());
                 p.put("mainUrl", safeMainUrl(api));
                 p.put("lang", api.getLang());
                 p.put("className", api.getClass().getName());
+                if (override != null) {
+                    p.put("cloneSiteOverride", override);
+                    overrides.put(api.getName(), override);
+                }
                 registered.add(p);
             }
             out.put("providers", registered);
             out.put("providerCount", registered.size());
+            out.put("cloneSiteOverrides", overrides);
             out.put("extractorCount", extractorCount());
             out.put("ok", true);
         } catch (Throwable t) { fail(out, "load", t); }
@@ -124,12 +131,7 @@ final class PluginExecutor {
         return out;
     }
 
-    /**
-     * Resolve a registered provider by public name. When the caller does not
-     * know the provider name yet (null/blank/"null"), use the first registered
-     * provider. This mirrors search() and lets loadLinks() target the provider
-     * that load() just registered.
-     */
+    /** Resolve a registered provider by public name, or the first provider. */
     static MainAPI providerNamed(String providerName) {
         List<MainAPI> current = providers();
         if (current.isEmpty()) return null;
