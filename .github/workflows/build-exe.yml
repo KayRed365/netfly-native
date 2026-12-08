@@ -75,7 +75,7 @@ jobs:
             test -x src-tauri/resources/jre/bin/java.exe
 
             echo "=== STEP: smoke-test exact bundled runtime ==="
-            RESPONSE="$(printf '%s\n' '{\"id\":\"windows-bundle-health\",\"action\":\"health\"}' '{\"action\":\"quit\"}' | src-tauri/resources/jre/bin/java.exe -jar src-tauri/resources/jvm-bridge.jar | head -n1)"
+            RESPONSE="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -jar src-tauri/resources/jvm-bridge.jar | head -n1)"
             echo "$RESPONSE"
             node -e "const p=JSON.parse(process.argv[1]);if(p.ok!==true||p.result?.dex2jvmAvailable!==true)process.exit(1)" "$RESPONSE"
             du -sh src-tauri/resources/jvm-bridge.jar src-tauri/resources/jre || true
@@ -136,6 +136,9 @@ jobs:
                 echo "deleting stale asset: $name"
                 gh release delete-asset native-latest "$name" --yes || true
               done
+          cp out/*.msi "out/Netfly-latest-x64.msi" 2>/dev/null || true
+          cp out/*-setup.exe "out/Netfly-latest-x64-setup.exe" 2>/dev/null || true
+          gh release upload native-latest out/Netfly-latest-x64.msi out/Netfly-latest-x64-setup.exe --clobber || true
           echo "--- assets now in the release ---"
           gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
 
