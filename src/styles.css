@@ -1,4 +1,5 @@
 @import "./styles-update.css";
+@import "./styles-extensions.css";
 
 :root {
   color: #f5f2e9;
@@ -12,6 +13,7 @@ body { margin: 0; min-width: 320px; min-height: 100vh; background: radial-gradie
 button, input { font: inherit; }
 button { border: 1px solid #9b7b34; background: #c7a14d; color: #090909; border-radius: 12px; padding: 10px 14px; font-weight: 800; cursor: pointer; }
 button:hover { background: #dfbc67; }
+button:disabled { opacity: .55; cursor: default; }
 input { width: 100%; border: 1px solid #383225; background: #111; color: white; border-radius: 12px; padding: 12px; }
 main { width: min(1180px, calc(100% - 32px)); margin: auto; padding: 30px 0 80px; }
 header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
@@ -30,4 +32,14 @@ h1 { margin: 0; font-size: clamp(2rem, 6vw, 4.8rem); letter-spacing: -0.06em; }
 .plugins { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 18px; }
 .plugins article { border-radius: 16px; padding: 14px; display: grid; gap: 10px; }
 .plugins span { color: #9b968c; font-size: .86rem; }
+
+section { margin-top: 28px; padding: 20px; border: 1px solid #2d281f; border-radius: 20px; background: rgba(12,12,12,.72); }
+section > h2 { margin-top: 0; }
+.hint, .message { color: #9b968c; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.plugin-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.plugin-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1px solid #241f18; border-radius: 12px; }
+.plugin-list .meta { display: block; color: #837d72; font-size: .8rem; }
+.badge { margin-left: 8px; font-size: .64rem; letter-spacing: .12em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; background: #c7a14d; color: #0a0a0a; }
+
 @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } .player-placeholder { min-height: 210px; } .player-actions { align-items: flex-start; flex-direction: column; } }

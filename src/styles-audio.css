@@ -1,0 +1,11 @@
+.audio-mixer { padding: 16px; border-top: 1px solid #2d281f; display: grid; gap: 10px; }
+.audio-mixer__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.audio-mixer__head h3 { margin: 0; color: #d4af5a; letter-spacing: .12em; text-transform: uppercase; font-size: .85rem; }
+.audio-mixer__note { margin: 0; color: #9b968c; font-size: .85rem; }
+.audio-mixer__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.audio-mixer__list li { border: 1px solid #241f18; border-radius: 10px; background: rgba(12,12,12,.6); }
+.audio-mixer__list label { display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; }
+.audio-mixer__list input[type="radio"] { width: auto; accent-color: #c7a14d; }
+.audio-mixer__external { display: grid; gap: 10px; }
+.audio-mixer__delay { display: grid; gap: 6px; color: #cfc8b8; font-size: .85rem; }
+.audio-mixer__delay input[type="range"] { padding: 0; accent-color: #c7a14d; }

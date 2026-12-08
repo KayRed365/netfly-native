@@ -1,25 +1,35 @@
 import { useEffect, useMemo, useState } from "react";
+import { ExtensionsManager } from "./components/ExtensionsManager";
 import { NativePlayer } from "./components/NativePlayer";
+import { PluginSearch } from "./components/PluginSearch";
 import { UpdatePrompt } from "./components/UpdatePrompt";
-import { nativeBridge, type PluginDescriptor } from "./lib/native-bridge";
 import {
-  CLOUDSTREAM_REPOS,
+  nativeBridge,
+  type ParallelSearchPlugin,
+  type PluginDescriptor
+} from "./lib/native-bridge";
+import {
+  allRepos,
   loadAllRepos,
+  loadCustomRepos,
   loadEnabledRepos,
   priorityRank,
   saveEnabledRepos,
   sortPlugins,
+  type CsRepo,
   type RepoResult
 } from "./lib/repos";
-import { groupByTier, sortSources, type RawSource } from "./lib/source-sort";
 
 export default function App() {
   const [platform, setPlatform] = useState("web");
+  const [custom, setCustom] = useState<CsRepo[]>(() => loadCustomRepos());
+  const repos = useMemo(() => allRepos(custom), [custom]);
   const [enabled, setEnabled] = useState<Record<string, boolean>>(() => loadEnabledRepos());
   const [results, setResults] = useState<RepoResult[]>([]);
+  const [installed, setInstalled] = useState<Record<string, PluginDescriptor>>({});
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("Active un ou plusieurs dépôts, puis lance la recherche de plugins.");
-  const [source] = useState("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
+  const [message, setMessage] = useState("Active un ou plusieurs dépôts, puis charge les plugins.");
+  const [source, setSource] = useState("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8");
 
   useEffect(() => {
     nativeBridge.platform().then(setPlatform).catch(() => setPlatform("browser-preview"));
@@ -31,10 +41,18 @@ export default function App() {
     saveEnabledRepos(next);
   };
 
+  const onCustomChange = (next: CsRepo[]) => {
+    setCustom(next);
+    // A newly added repo is enabled by default; removed ones drop out of results.
+    const ids = new Set(allRepos(next).map((r) => r.id));
+    setResults((prev) => prev.filter((r) => ids.has(r.repo.id)));
+    setEnabled(loadEnabledRepos(allRepos(next)));
+  };
+
   const refresh = async (force = false) => {
     setBusy(true);
     setResults([]);
-    const active = CLOUDSTREAM_REPOS.filter((r) => enabled[r.id]).length;
+    const active = repos.filter((r) => enabled[r.id]).length;
     if (active === 0) {
       setMessage("Aucun dépôt activé.");
       setBusy(false);
@@ -42,6 +60,7 @@ export default function App() {
     }
     setMessage(`Interrogation de ${active} dépôts en parallèle…`);
     const all = await loadAllRepos(
+      repos,
       enabled,
       (r) => setResults((prev) => [...prev, r]),
       force
@@ -68,25 +87,36 @@ export default function App() {
     return sortPlugins(unique);
   }, [results]);
 
-  const demoSources: RawSource[] = useMemo(
-    () => [
-      { host: "TorraStream", url: "magnet:?xt=urn:btih:demo", quality: 2160, lang: "vf" },
-      { host: "SenpaiStream", url: "https://example.org/s.m3u8", quality: 1080, lang: "vostfr" },
-      { host: "Uqload", url: "https://example.org/u.mp4", quality: 720, lang: "french" },
-      { host: "Vidzy", url: "https://example.org/v.m3u8", quality: 480, lang: "vo" }
-    ],
-    []
-  );
-  const tiers = useMemo(() => groupByTier(sortSources(demoSources)), [demoSources]);
-
   const install = async (plugin: PluginDescriptor) => {
     setMessage(`Installation de ${plugin.name}…`);
     try {
-      await nativeBridge.installPlugin(plugin);
+      const done = await nativeBridge.installPlugin(plugin);
+      setInstalled((prev) => ({ ...prev, [`${plugin.repository}|${plugin.name}`]: done }));
       setMessage(`${plugin.name} installé.`);
     } catch (error) {
       setMessage(`Échec de l'installation : ${String(error)}`);
     }
+  };
+
+  // Only plugins that have a real local .cs3 path can be executed by the JVM bridge.
+  const installedForSearch: ParallelSearchPlugin[] = useMemo(
+    () =>
+      Object.values(installed)
+        .filter((p) => !!p.installedPath)
+        .map((p) => ({ pluginPath: p.installedPath as string, name: p.name })),
+    [installed]
+  );
+
+  const playSource = (url: string) => {
+    // Direct HLS/MP4 plays in the embedded player; magnets go through the torrent engine.
+    if (url.startsWith("magnet:")) {
+      nativeBridge
+        .addTorrent(url)
+        .then((t) => setMessage(`Torrent ajouté : ${t.name ?? t.id}`))
+        .catch((e) => setMessage(`Échec torrent : ${String(e)}`));
+      return;
+    }
+    setSource(url);
   };
 
   return (
@@ -102,43 +132,17 @@ export default function App() {
       </header>
 
       <section>
-        <h2>Dépôts CloudStream</h2>
-        <p className="hint">
-          Chaque dépôt est interrogé en parallèle avec un délai maximal de 8 secondes et un cache
-          local d'une heure.
-        </p>
-        <ul className="repo-list">
-          {CLOUDSTREAM_REPOS.map((repo) => {
-            const res = results.find((r) => r.repo.id === repo.id);
-            return (
-              <li key={repo.id} className="repo-row">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!enabled[repo.id]}
-                    onChange={() => toggleRepo(repo.id)}
-                  />
-                  <span className="repo-name">{repo.name}</span>
-                  <span className="repo-note">{repo.note}</span>
-                </label>
-                <span className="repo-state">
-                  {!enabled[repo.id]
-                    ? "désactivé"
-                    : res?.error
-                      ? "erreur"
-                      : res
-                        ? `${res.plugins.length} plugins${res.cached ? " (cache)" : ""}`
-                        : busy
-                          ? "…"
-                          : "—"}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+        <ExtensionsManager
+          repos={repos}
+          enabled={enabled}
+          results={results}
+          busy={busy}
+          onToggle={toggleRepo}
+          onCustomChange={onCustomChange}
+        />
         <div className="actions">
           <button onClick={() => refresh(false)} disabled={busy}>
-            {busy ? "Recherche…" : "Charger les plugins"}
+            {busy ? "Chargement…" : "Charger les plugins"}
           </button>
           <button onClick={() => refresh(true)} disabled={busy}>
             Ignorer le cache
@@ -150,36 +154,40 @@ export default function App() {
       <section>
         <h2>Plugins ({plugins.length})</h2>
         <ul className="plugin-list">
-          {plugins.map((plugin) => (
-            <li key={`${plugin.repository}-${plugin.name}`}>
-              <div>
-                <strong>{plugin.name}</strong>
-                {priorityRank(plugin.name) < 6 && <span className="badge">prioritaire</span>}
-                <span className="meta">
-                  {(plugin.language || "??").toUpperCase()} · {plugin.types.join(", ")}
-                </span>
-              </div>
-              <button onClick={() => install(plugin)}>Installer</button>
-            </li>
-          ))}
+          {plugins.map((plugin) => {
+            const isInstalled = !!installed[`${plugin.repository}|${plugin.name}`];
+            return (
+              <li key={`${plugin.repository}-${plugin.name}`}>
+                <div>
+                  <strong>{plugin.name}</strong>
+                  {priorityRank(plugin.name) < 6 && <span className="badge">prioritaire</span>}
+                  <span className="meta">
+                    {(plugin.language || "??").toUpperCase()} · {plugin.types.join(", ")}
+                  </span>
+                </div>
+                <button onClick={() => install(plugin)} disabled={isInstalled}>
+                  {isInstalled ? "Installé" : "Installer"}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       </section>
 
       <section>
-        <h2>Tri des sources</h2>
+        <h2>Recherche dans les plugins installés ({installedForSearch.length})</h2>
         <p className="hint">
-          Ordre appliqué au menu Sources : 4K, puis 1080p, 720p et SD, avec un badge de langue.
+          Tous les plugins installés sont interrogés en parallèle (5 s maximum chacun). Les résultats
+          s'affichent dès qu'un plugin répond, triés 4K, 1080p, 720p puis SD, avec le badge de langue.
         </p>
-        {tiers.map((group) => (
-          <div key={group.tier} className="tier">
-            <h3>{group.tier}</h3>
-            <ul>
-              {group.items.map((item) => (
-                <li key={item.host}>{item.label}</li>
-              ))}
-            </ul>
-          </div>
-        ))}
+        {installedForSearch.length === 0 ? (
+          <p className="message">Installe au moins un plugin pour lancer une recherche.</p>
+        ) : (
+          <PluginSearch
+            installedPlugins={installedForSearch}
+            onSelectSource={(item) => playSource(item.url)}
+          />
+        )}
       </section>
 
       <NativePlayer source={source} />
