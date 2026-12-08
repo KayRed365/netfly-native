@@ -122,6 +122,7 @@ pub fn run() {
             torrent::torrent_stream_url,
             player::mpv_play,
             player::play_with_audio,
+            player::probe_audio_tracks,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Netfly native application");

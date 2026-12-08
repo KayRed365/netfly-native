@@ -21,6 +21,20 @@ export interface PlaybackRequest {
   audioDelayMs?: number;
   subtitleUrl?: string;
   title?: string;
+  /** Bureau : piste audio intégrée à jouer (1 = première), sans audio externe. */
+  audioTrack?: number;
+  /** Bureau : nombre de pistes audio déjà dans la vidéo (sert à viser la piste externe). */
+  embeddedAudioCount?: number;
+}
+
+/** Une piste audio d'un flux, telle que renvoyée par `probe_audio_tracks`. */
+export interface AudioTrackInfo {
+  aid: number;
+  language?: string | null;
+  title?: string | null;
+  codec?: string | null;
+  channels?: number | null;
+  default: boolean;
 }
 
 export async function nativePlatform(): Promise<string> {
@@ -29,6 +43,11 @@ export async function nativePlatform(): Promise<string> {
   } catch {
     return 'web';
   }
+}
+
+/** Liste les pistes audio d'un flux (langue, codec, canaux). Bureau uniquement. */
+export async function probeAudioTracks(url: string): Promise<AudioTrackInfo[]> {
+  return invoke<AudioTrackInfo[]>('probe_audio_tracks', { url });
 }
 
 /** Ajoute un magnet / .torrent et renvoie l'URL de flux lisible tout de suite. */
@@ -67,6 +86,8 @@ export async function playNative(req: PlaybackRequest): Promise<void> {
       audio_delay_ms: req.audioDelayMs ?? null,
       subtitle_url: req.subtitleUrl ?? null,
       title: req.title ?? null,
+      audio_track: req.audioTrack ?? null,
+      embedded_audio_count: req.embeddedAudioCount ?? null,
     },
   });
 }
