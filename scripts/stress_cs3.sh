@@ -6,10 +6,10 @@
 #   3. Rich model+config -> CineStream   (ProviderRegistry + Settings)
 #   4. Classic scraper   -> Movix        (HTML + Voe/Dood/Filemoon/Uqload)
 #
-# Each plugin is resolved from its REAL repo.json / plugins.json instead of a
-# brittle hardcoded .cs3 URL: repos move their builds often, the manifest does
-# not. The script is intentionally non-fatal (exit 0): its job is to print the
-# next missing class per family so the mocks can be completed, not to break CI.
+# Each target is resolved from its REAL repo.json / plugins.json when possible;
+# a direct https://.../*.cs3 URL is also accepted and used as-is. The script is
+# intentionally non-fatal (exit 0): its job is to print the next missing class
+# per family so the mocks can be completed, not to break CI.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,20 +22,25 @@ if ! test -s "$JAR"; then echo "jvm-bridge.jar not built yet"; exit 0; fi
 command -v java >/dev/null || { echo "java not found"; exit 0; }
 command -v python3 >/dev/null || { echo "python3 not found"; exit 0; }
 
-# family|plugin-name-regex|repo.json url
+# family|plugin-name-regex|repo.json url or direct .cs3 url
+#   - NetMirror's Netflix.json lives on the `builds` branch, not `main` (404).
+#   - Movix is shipped from blizzx4644/Movix-cloudstream, not from Phisher.
 TARGETS=(
   "torrent|TorraStream|https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json"
-  "ott|NetMirror|https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/main/Netflix.json"
+  "ott|NetMirror|https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json"
   "richmodel|CineStream|https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json"
-  "scraper|Movix|https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json"
+  "scraper|MovixCloudstream|https://github.com/blizzx4644/Movix-cloudstream/raw/refs/heads/main/MovixCloudstream.cs3"
 )
 
-# Resolve the .cs3 download URL for a plugin name from a repo.json.
 resolve_cs3() {
   local repo_url="$1" want="$2"
   python3 - "$repo_url" "$want" <<'PY'
 import json, sys, urllib.request
 repo_url, want = sys.argv[1], sys.argv[2].lower()
+
+# Direct URL short-circuit.
+if repo_url.lower().endswith(".cs3"):
+    print(repo_url); sys.exit(0)
 
 def fetch(u):
     req = urllib.request.Request(u, headers={"User-Agent": "netfly-stress/1.0"})
@@ -50,7 +55,6 @@ try:
 except Exception as e:
     print(f"ERR repo.json: {e}", file=sys.stderr); sys.exit(0)
 
-# repo.json may itself be a plugin list, or carry pluginLists[].
 lists = repo.get("pluginLists") if isinstance(repo, dict) else None
 candidates = []
 if lists:
