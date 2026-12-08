@@ -35,20 +35,24 @@ CS_LIST="$ROOT/jvm-bridge/libs/cloudstream-library.list"
 CS_BASE="https://jitpack.io/com/github/recloudstream/cloudstream/library-jvm"
 CS_VERSIONS=(
   "${CLOUDSTREAM_LIBRARY_VERSION:-master-5024ace292-1}"
+  "4.8.0"
   "master-SNAPSHOT"
-  "pre-release"
 )
 
-# List a jar into a file. Never pipe `unzip -l` into `grep -q` under
-# pipefail: grep closes the pipe early, unzip gets SIGPIPE (141) and the
-# whole check fails even when the class is present.
+# List a jar into a file. `jar tf` is the reference implementation and is
+# always present next to javac; unzip is only a fallback. Never pipe a jar
+# listing into `grep -q` under pipefail: grep closes the pipe early, the
+# lister gets SIGPIPE (141) and the whole check fails even when the class
+# is present.
 list_jar() {
   local jar="$1" out="$2"
-  if command -v unzip >/dev/null 2>&1; then
-    unzip -Z1 "$jar" > "$out" 2>/dev/null || unzip -l "$jar" | awk 'NR>3{print $4}' > "$out"
-  else
-    (cd "$(dirname "$jar")" && jar tf "$(basename "$jar")") > "$out"
+  if jar tf "$jar" > "$out" 2>/dev/null && [[ -s "$out" ]]; then
+    return 0
   fi
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -Z1 "$jar" > "$out" 2>/dev/null && [[ -s "$out" ]] && return 0
+  fi
+  return 1
 }
 
 fetch_cs_jar() {
@@ -65,12 +69,18 @@ fetch_cs_jar() {
     echo "!! $version returned only ${size} bytes, not a usable jar"
     rm -f "$CS_JAR.tmp"; return 1
   fi
-  if ! list_jar "$CS_JAR.tmp" "$CS_LIST" || [[ ! -s "$CS_LIST" ]]; then
-    echo "!! $version is not a valid zip/jar"
+  if ! list_jar "$CS_JAR.tmp" "$CS_LIST"; then
+    echo "!! $version is not a readable zip/jar"
+    rm -f "$CS_JAR.tmp"; return 1
+  fi
+  local classes
+  classes="$(grep -c '\.class$' "$CS_LIST" || true)"
+  if [[ "${classes:-0}" -lt 100 ]]; then
+    echo "!! $version only has ${classes} .class entries, looks like a stub"
     rm -f "$CS_JAR.tmp"; return 1
   fi
   mv "$CS_JAR.tmp" "$CS_JAR"
-  echo "CS-ARTIFACT library-jvm:$version -> $(basename "$CS_JAR") (${size} bytes, $(wc -l < "$CS_LIST" | tr -d ' ') entries)"
+  echo "CS-ARTIFACT library-jvm:$version -> $(basename "$CS_JAR") (${size} bytes, $(wc -l < "$CS_LIST" | tr -d ' ') entries, ${classes} classes)"
   return 0
 }
 
@@ -79,33 +89,27 @@ for v in "${CS_VERSIONS[@]}"; do
   if fetch_cs_jar "$v"; then CS_OK=1; break; fi
 done
 if [[ "$CS_OK" != "1" ]]; then
-  echo "!! could not download the CloudStream library-jvm jar from JitPack" >&2
+  echo "!! could not download a usable CloudStream library-jvm jar from JitPack" >&2
   exit 1
 fi
 
-echo "--- CloudStream jar: first com/lagradost/cloudstream3 entries"
-grep '^com/lagradost/cloudstream3/[^/]*\.class$' "$CS_LIST" | head -n 15 || true
-
-echo "--- CloudStream jar sanity check"
-MISSING=0
-for CLASS in \
-  "com/lagradost/cloudstream3/MainAPI.class" \
-  "com/lagradost/cloudstream3/MainAPIKt.class" \
-  "com/lagradost/cloudstream3/APIHolder.class"
-do
-  if grep -qxF "$CLASS" "$CS_LIST"; then
-    echo "  ok  $CLASS"
-  else
-    echo "  !!  missing $CLASS" >&2
-    MISSING=1
-  fi
-done
-if [[ "$MISSING" != "0" ]]; then
-  echo "--- entries matching MainAPI / APIHolder anywhere in the jar:"
-  grep -E 'MainAPI|APIHolder' "$CS_LIST" | head -n 20 || true
-  exit 1
-fi
-echo "CS-EXTRACTORS: $(grep -c '/extractors/' "$CS_LIST" || true) extractor classes"
+# ---------------------------------------------------------------------------
+# Diagnostics only. The previous revision exited 1 here when an exact grep for
+# MainAPI.class missed, which stopped the build before Gradle ever compiled and
+# left no way to see what the jar really holds. javac is the authoritative
+# check: if the API classes are absent, compilation fails and names the symbol.
+# ---------------------------------------------------------------------------
+echo "=== CS-JAR INVENTORY ==="
+echo "--- top-level package prefixes:"
+sed -n 's#^\([^/]*/[^/]*/[^/]*\)/.*#\1#p' "$CS_LIST" | sort -u | head -n 25 || true
+echo "--- com/lagradost/cloudstream3 root classes (first 25):"
+grep -E '^com/lagradost/cloudstream3/[^/]+\.class$' "$CS_LIST" | head -n 25 || true
+echo "--- entries matching MainAPI or APIHolder (first 20):"
+grep -E 'MainAPI|APIHolder' "$CS_LIST" | head -n 20 || true
+echo "--- extractor classes: $(grep -c '/extractors/' "$CS_LIST" || true)"
+echo "--- plugins package entries:"
+grep -E '^com/lagradost/cloudstream3/plugins/' "$CS_LIST" | head -n 10 || true
+echo "=== END CS-JAR INVENTORY ==="
 
 gradle_bridge() {
   gradle -p "$ROOT/jvm-bridge" --no-daemon --stacktrace clean jar
