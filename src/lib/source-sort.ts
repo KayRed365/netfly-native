@@ -9,11 +9,13 @@ export interface RawSource {
   name?: string | null;
 }
 
-export interface SortedSource extends RawSource {
+export interface SourceMeta {
   tier: QualityTier;
   badge: LangBadge;
   label: string;
 }
+
+export interface SortedSource extends RawSource, SourceMeta {}
 
 const TIER_ORDER: QualityTier[] = ["4K", "1080p", "720p", "SD", "?"];
 
@@ -39,19 +41,27 @@ export function langBadge(lang: RawSource["lang"], hint = ""): LangBadge {
   return "?";
 }
 
-/** Sorts best quality first, then VF > VOSTFR > Multi > VO, and builds labels like `[1080p] VF · Uqload`. */
-export function sortSources(sources: RawSource[]): SortedSource[] {
+/**
+ * Sorts best quality first, then VF > VOSTFR > Multi > VO, and builds labels like `[1080p] VF · Uqload`.
+ * Generic: any extra fields on the input objects (plugin, poster, ...) are preserved in the output type.
+ */
+export function sortSources<T extends RawSource>(sources: T[]): Array<T & SourceMeta> {
   const langOrder: LangBadge[] = ["VF", "VOSTFR", "Multi", "VO", "?"];
   return sources
     .map((s) => {
       const hint = `${s.name ?? ""} ${s.url}`;
       const tier = qualityTier(s.quality, hint);
       const badge = langBadge(s.lang, hint);
-      return { ...s, tier, badge, label: `[${tier}] ${badge} · ${s.host}` };
+      return { ...s, tier, badge, label: `[${tier}] ${badge} · ${s.host}` } as T & SourceMeta;
     })
-    .sort((a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier) || langOrder.indexOf(a.badge) - langOrder.indexOf(b.badge) || a.host.localeCompare(b.host));
+    .sort(
+      (a, b) =>
+        TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier) ||
+        langOrder.indexOf(a.badge) - langOrder.indexOf(b.badge) ||
+        a.host.localeCompare(b.host)
+    );
 }
 
-export function groupByTier(sources: SortedSource[]): Array<{ tier: QualityTier; items: SortedSource[] }> {
+export function groupByTier<T extends SourceMeta>(sources: T[]): Array<{ tier: QualityTier; items: T[] }> {
   return TIER_ORDER.map((tier) => ({ tier, items: sources.filter((s) => s.tier === tier) })).filter((g) => g.items.length);
 }
