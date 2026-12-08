@@ -2,12 +2,17 @@ package ai.netfly.bridge;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import io.github.kksimp.dex2jvm.DexConverter;
 
 import java.io.*;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -25,35 +30,19 @@ import java.util.zip.ZipFile;
  * (Gson, etc.) don't collide.
  *
  * <p>Caching: we keep one {@link DexConverter.Session} per .cs3 path, keyed
- * by the file's last-modified time. A re-downloaded plugin automatically gets
- * a fresh session. Sessions are cheap to query (a few hundred ns per class)
- * but cost ~0.5-5 s to open depending on DEX size, so the first call after
- * install pays that cost and subsequent calls are free.
+ * by the file's last-modified time.
  */
 public final class PluginLoader {
 
-    // Session cache: cs3 absolute path -> (last-modified, Session, ClassLoader)
     private static final Map<String, Entry> SESSIONS = new ConcurrentHashMap<>();
     private static final Gson GSON = new Gson();
 
-    /**
-     * Secondary dex entries in a .cs3 ZIP.
-     *
-     * <p>Written as a compiled Pattern rather than an inline String.matches
-     * argument on purpose: the inline form previously read
-     * {@code "classes[0-9]+\.dex"}, and {@code \.} is not a legal escape in a
-     * Java string literal, so javac refused the file outright. A constant
-     * keeps the double backslash in one reviewable place and compiles the
-     * pattern once instead of once per ZIP entry.
-     */
+    /** Secondary dex entries in a .cs3 ZIP (double backslash on purpose). */
     private static final Pattern SECONDARY_DEX = Pattern.compile("classes[0-9]+\\.dex");
 
-    // The Android mocks live in this loader's classpath; every plugin's
-    // class loader delegates to it, so there is exactly one copy of each
-    // mock object across all loaded plugins.
     private static final ClassLoader PARENT_LOADER = PluginLoader.class.getClassLoader();
 
-    private record Entry(long mtime, DexConverter.Session session, ClassLoader loader) {}
+    record Entry(long mtime, DexConverter.Session session, ClassLoader loader) {}
 
     // ------------------------------------------------------------------ //
     //  Public API                                                           //
@@ -68,8 +57,6 @@ public final class PluginLoader {
         }
     }
 
-    /** Warm the class-hierarchy oracle in a background thread so the first
-     *  plugin call does not stall. */
     public static void warmUp() {
         Thread t = new Thread(() -> {
             try {
@@ -82,15 +69,97 @@ public final class PluginLoader {
     }
 
     /**
-     * Loads {@code className} from {@code cs3Path} and invokes {@code methodName}
-     * with {@code args} serialised as the first String parameter (JSON).
-     *
-     * <p>Contract with the plugin side: the bridge always calls a static method
-     * whose only parameter is a {@code String} containing the JSON args, and
-     * which returns a value that is then serialised back to JSON. This keeps
-     * the calling convention trivially reflectable and avoids trying to
-     * bind Kotlin coroutines directly.
+     * Diagnostic: opens a real .cs3, reads its manifest, tries to load and
+     * link the plugin entry class, and reports exactly which class is missing
+     * when the Android mocks are incomplete. Never throws: every failure is
+     * returned as data so CI can print it.
      */
+    public static Map<String, Object> inspect(String cs3Path) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Path p = Path.of(cs3Path);
+        out.put("file", p.getFileName().toString());
+        try {
+            out.put("bytes", Files.size(p));
+        } catch (IOException e) {
+            out.put("stage", "read");
+            out.put("error", "cannot stat file: " + e.getMessage());
+            return out;
+        }
+
+        String pluginClass = null;
+        List<String> entries = new ArrayList<>();
+        int dexCount = 0;
+        try (ZipFile zf = new ZipFile(p.toFile())) {
+            java.util.Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                String n = ze.getName();
+                if (entries.size() < 12) entries.add(n);
+                if (n.equals("classes.dex") || SECONDARY_DEX.matcher(n).matches()) dexCount++;
+            }
+            ZipEntry me = zf.getEntry("manifest.json");
+            if (me != null) {
+                try (InputStream in = zf.getInputStream(me)) {
+                    String json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    JsonObject mo = GSON.fromJson(json, JsonObject.class);
+                    out.put("manifest", mo);
+                    if (mo.has("pluginClassName") && !mo.get("pluginClassName").isJsonNull()) {
+                        pluginClass = mo.get("pluginClassName").getAsString();
+                    }
+                }
+            } else {
+                out.put("manifest", null);
+            }
+        } catch (IOException e) {
+            out.put("stage", "zip");
+            out.put("error", "not a readable zip: " + e.getMessage());
+            return out;
+        }
+        out.put("zipEntriesSample", entries);
+        out.put("dexFiles", dexCount);
+        out.put("pluginClassName", pluginClass);
+        if (pluginClass == null) {
+            out.put("stage", "manifest");
+            out.put("error", "manifest.json has no pluginClassName");
+            return out;
+        }
+
+        long t0 = System.currentTimeMillis();
+        try {
+            Entry e = sessionFor(cs3Path);
+            out.put("sessionOpenMs", System.currentTimeMillis() - t0);
+            Class<?> cls = e.loader().loadClass(pluginClass);
+            out.put("loaded", cls.getName());
+            out.put("superclass", cls.getSuperclass() == null ? null : cls.getSuperclass().getName());
+            // Force linking/verification of the method signatures: a missing
+            // Android or CloudStream type surfaces here as NoClassDefFoundError.
+            Method[] ms = cls.getDeclaredMethods();
+            out.put("declaredMethods", ms.length);
+            out.put("stage", "linked");
+            out.put("ok", true);
+        } catch (PluginException pe) {
+            out.put("stage", "open");
+            out.put("error", pe.code() + ": " + pe.getMessage());
+            out.put("ok", false);
+        } catch (Throwable t) {
+            out.put("stage", "load");
+            out.put("ok", false);
+            out.put("errorType", t.getClass().getName());
+            out.put("error", String.valueOf(t.getMessage()));
+            List<String> chain = new ArrayList<>();
+            Throwable c = t.getCause();
+            while (c != null && chain.size() < 5) {
+                chain.add(c.getClass().getName() + ": " + c.getMessage());
+                c = c.getCause();
+            }
+            out.put("causes", chain);
+            if (t instanceof NoClassDefFoundError || t instanceof ClassNotFoundException) {
+                out.put("missingClass", String.valueOf(t.getMessage()).replace('/', '.'));
+            }
+        }
+        return out;
+    }
+
     public static Object invoke(String cs3Path, String className, String methodName, JsonElement args)
             throws PluginException {
         ClassLoader loader = sessionFor(cs3Path).loader();
@@ -103,8 +172,6 @@ public final class PluginLoader {
                     "class " + className + " not found in " + cs3Path, null);
         }
 
-        // Look for a static method named `methodName` with a single String
-        // parameter (JSON), falling back to a no-arg method.
         String argsJson = args != null ? GSON.toJson(args) : "{}";
         Method method;
         Object[] callArgs;
@@ -135,7 +202,7 @@ public final class PluginLoader {
     //  Session cache                                                        //
     // ------------------------------------------------------------------ //
 
-    private static Entry sessionFor(String cs3Path) throws PluginException {
+    static Entry sessionFor(String cs3Path) throws PluginException {
         Path p = Path.of(cs3Path);
         long mtime;
         try {
@@ -149,8 +216,6 @@ public final class PluginLoader {
 
         byte[][] dexes = extractDex(p);
         DexConverter.Session session = DexConverter.open(dexes);
-        // Warm the cross-class repointing plan in the background so the
-        // first actual class request doesn't stall in findClass.
         Thread t = new Thread(session::prepare, "dex2jvm-prepare");
         t.setDaemon(true);
         t.start();
@@ -161,9 +226,8 @@ public final class PluginLoader {
         return entry;
     }
 
-    /** Extracts every {@code classes*.dex} from the .cs3 ZIP. */
     private static byte[][] extractDex(Path cs3) throws PluginException {
-        java.util.List<byte[]> dexes = new java.util.ArrayList<>();
+        List<byte[]> dexes = new ArrayList<>();
         try (ZipFile zf = new ZipFile(cs3.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zf.entries();
             while (entries.hasMoreElements()) {
