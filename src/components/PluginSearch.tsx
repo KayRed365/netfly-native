@@ -50,12 +50,8 @@ function toPluginResult(raw: RawPluginResult, plugin: string): PluginResult | nu
 
 const SEARCH_DEBOUNCE_MS = 400;
 
-/**
- * Returns the installed plugins that have a valid local path, so the bridge
- * can execute them.  For now we use the repos state surfaced from App.tsx via
- * props; in a full integration this would come from an installedPlugins store.
- */
 interface PluginSearchProps {
+  /** Plugins already installed/resolved locally (local .cs3 path + optional class/provider). */
   installedPlugins: ParallelSearchPlugin[];
   onSelectSource?: (source: PluginResult) => void;
 }
@@ -67,27 +63,29 @@ export function PluginSearch({ installedPlugins, onSelectSource }: PluginSearchP
     items: [],
     errors: [],
   });
-  const abortRef = useRef<(() => void) | null>(null);
+
+  // Monotonic generation counter: any event belonging to a stale (superseded)
+  // search is ignored, even though nativeBridge.searchPlugins() does not
+  // expose a real cancellation token for the underlying JVM call.
+  const generationRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const runSearch = useCallback(
     async (query: string) => {
+      const myGeneration = ++generationRef.current;
+
       if (!query.trim() || installedPlugins.length === 0) {
         setState((s) => ({ ...s, busy: false, items: [], errors: [] }));
         return;
       }
-      // Cancel any in-flight search.
-      abortRef.current?.();
 
       setState({ busy: true, query, items: [], errors: [] });
-
       const accumulated: PluginResult[] = [];
-      let unlistenFn: (() => void) | null = null;
 
-      const { promise, cancel } = (() => {
-        let cancelFn = () => { unlistenFn?.(); };
-        const p = nativeBridge.searchPlugins(installedPlugins, query, {
+      try {
+        await nativeBridge.searchPlugins(installedPlugins, query, {
           onPartial(event) {
+            if (generationRef.current !== myGeneration) return; // stale, a newer search started
             const pluginName = event.plugin ?? "?";
             const raw = (event.results ?? []) as RawPluginResult[];
             const added = raw
@@ -99,21 +97,17 @@ export function PluginSearch({ installedPlugins, onSelectSource }: PluginSearchP
             }
           },
         });
-        return { promise: p, cancel: cancelFn };
-      })();
-
-      abortRef.current = cancel;
-
-      try {
-        await promise;
       } catch (err) {
-        setState((s) => ({
-          ...s,
-          errors: [...s.errors, { plugin: "bridge", message: String(err) }],
-        }));
+        if (generationRef.current === myGeneration) {
+          setState((s) => ({
+            ...s,
+            errors: [...s.errors, { plugin: "bridge", message: String(err) }],
+          }));
+        }
       } finally {
-        setState((s) => ({ ...s, busy: false }));
-        abortRef.current = null;
+        if (generationRef.current === myGeneration) {
+          setState((s) => ({ ...s, busy: false }));
+        }
       }
     },
     [installedPlugins]
@@ -126,10 +120,10 @@ export function PluginSearch({ installedPlugins, onSelectSource }: PluginSearchP
     timerRef.current = setTimeout(() => runSearch(q), SEARCH_DEBOUNCE_MS);
   };
 
-  // Cleanup on unmount.
   useEffect(
     () => () => {
-      abortRef.current?.();
+      // Bump the generation on unmount so any in-flight late event is ignored.
+      generationRef.current++;
       if (timerRef.current) clearTimeout(timerRef.current);
     },
     []
@@ -146,7 +140,6 @@ export function PluginSearch({ installedPlugins, onSelectSource }: PluginSearchP
           value={state.query}
           onChange={handleInput}
           className="plugin-search__input"
-          disabled={state.busy && state.items.length === 0}
         />
         {state.busy && <span className="plugin-search__spinner" aria-label="Recherche en cours" />}
       </div>
