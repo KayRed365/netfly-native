@@ -16,20 +16,6 @@ repositories {
     mavenCentral()
     google()
     maven("https://jitpack.io")
-
-    // library-jvm's published POM is unreliable (upstream's immutable snapshot
-    // declares master-SNAPSHOT), so take the jar straight from JitPack and
-    // reproduce its dependencies by hand below.
-    exclusiveContent {
-        forRepository {
-            maven {
-                name = "pinnedCloudstreamArtifact"
-                url = uri("https://jitpack.io")
-                metadataSources { artifact() }
-            }
-        }
-        filter { includeModule("com.github.recloudstream.cloudstream", "library-jvm") }
-    }
 }
 
 application {
@@ -54,21 +40,19 @@ sourceSets {
     }
 }
 
-// Immutable JitPack build of upstream commit 5024ace2922a148d38df2a816b483b529789cf58.
-// `pre-release` is NOT a valid library-jvm version on JitPack (404 in CI).
-val cloudstreamVersion = "master-5024ace292-1"
-
 dependencies {
     // dex2jvm fat-jar is built from kksimp/dex2jvm sources by
     // scripts/build_jvm_bridge.sh and copied to libs/dex2jvm.jar.
     implementation(files("libs/dex2jvm.jar"))
 
     // Official CloudStream extension API surface (JVM target of `library`).
-    implementation("com.github.recloudstream.cloudstream:library-jvm:$cloudstreamVersion@jar")
+    // Downloaded by scripts/build_jvm_bridge.sh because Gradle's JitPack HEAD
+    // probe times out too often. The script sanity-checks MainAPI/MainAPIKt.
+    implementation(files("libs/cloudstream-library.jar"))
 
-    // library-jvm declares all of these as `implementation`, so they never reach
-    // our classpath through transitive resolution. Versions mirror the set that
-    // resolves for this exact build in cloudstream-desktop.
+    // library-jvm declares all of these as implementation in upstream. Keep the
+    // runtime set explicit so the fat-jar is reproducible and independent of
+    // JitPack metadata quirks.
     implementation("androidx.annotation:annotation-jvm:1.10.0")
     implementation("org.jsoup:jsoup:1.22.1")
     implementation("org.jetbrains.kotlinx:atomicfu:0.33.0")
@@ -89,16 +73,6 @@ dependencies {
 
     // JSON parsing for the stdio protocol.
     implementation("com.google.code.gson:gson:2.11.0")
-}
-
-// Print exactly what Gradle resolved for CloudStream, so CI shows whether the
-// JitPack artifact is a real JVM jar or an Android stub.
-tasks.register("printCloudstreamArtifacts") {
-    doLast {
-        configurations.runtimeClasspath.get().resolvedConfiguration.resolvedArtifacts
-            .filter { it.moduleVersion.id.group.contains("cloudstream") || it.moduleVersion.id.group.contains("lagradost") }
-            .forEach { println("CS-ARTIFACT ${it.moduleVersion.id} -> ${it.file.name} (${it.file.length()} bytes)") }
-    }
 }
 
 // Produce a single executable fat-jar so Rust can ship it under resources/jvm-bridge.jar
