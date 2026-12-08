@@ -38,9 +38,9 @@ public abstract class MainAPI {
     public List<MainPageData> getMainPage() { return mainPage; }
     public Set<TvType> getSupportedTypes() { return supportedTypes; }
 
-    public Object search(String query, Continuation<? super List<SearchResponse>> c) { throw new UnsupportedOperationException(); }
-    public Object search(String query, int page, Continuation<? super SearchResponseList> c) { return search(query, c); }
-    public Object quickSearch(String query, Continuation<? super List<SearchResponse>> c) { return search(query, c); }
-    public Object getMainPage(int page, MainPageRequest request, Continuation<? super HomePageResponse> c) { throw new UnsupportedOperationException(); }
+    public Object search(String query, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object search(String query, int page, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object quickSearch(String query, Continuation<?> c) { throw new UnsupportedOperationException(); }
+    public Object getMainPage(int page, MainPageRequest request, Continuation<?> c) { throw new UnsupportedOperationException(); }
     public Object load(String url, Continuation<?> c) { throw new UnsupportedOperationException(); }
 }
