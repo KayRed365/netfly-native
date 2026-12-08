@@ -19,8 +19,19 @@ public final class NetflyBridge {
     private static final AtomicBoolean ALIVE = new AtomicBoolean(true);
 
     public static void main(String[] args) throws IOException {
-        PrintStream out = new PrintStream(
+        /*
+         * Keep a private reference to the original stdout for the JSONL protocol,
+         * then redirect process-wide System.out to stderr. CloudStream and plugin
+         * code use println/loggers that write to stdout; without this separation a
+         * line such as "INFO PluginInstance: Adding …" appears before the JSON and
+         * makes the Rust/CI JSON parser fail even though load() succeeded.
+         */
+        PrintStream protocolOut = new PrintStream(
                 new BufferedOutputStream(System.out), true, StandardCharsets.UTF_8);
+        PrintStream diagnosticOut = new PrintStream(
+                new BufferedOutputStream(System.err), true, StandardCharsets.UTF_8);
+        System.setOut(diagnosticOut);
+
         BufferedReader in = new BufferedReader(
                 new InputStreamReader(System.in, StandardCharsets.UTF_8));
 
@@ -30,7 +41,7 @@ public final class NetflyBridge {
         String line;
         while (ALIVE.get() && (line = in.readLine()) != null) {
             if (line.isBlank()) continue;
-            out.println(handleRequest(line));
+            protocolOut.println(handleRequest(line));
         }
     }
 
