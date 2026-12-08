@@ -15,8 +15,6 @@ java {
 repositories {
     mavenCentral()
     // CloudStream extension builds consume the public API from JitPack.
-    // Using the same artifact is safer than hand-maintaining dozens of mocks
-    // for MainAPI, app.get/parsed<T>, extractors and response models.
     maven("https://jitpack.io")
 }
 
@@ -24,14 +22,20 @@ application {
     mainClass = "ai.netfly.bridge.NetflyBridge"
 }
 
-// When the official CloudStream API jar is present, do not compile our
-// hand-written com.lagradost.* compatibility mocks. They were useful to prove
-// dex2jvm and basic linking, but they shadow the real MainAPI/app/extractor
-// classes and prevent plugins from reaching real load()+search() behavior.
+// The official CloudStream `library` module (MainAPI, APIHolder, app/NiceHttp,
+// parsed<T>, extractors, response models) replaces our hand-written mocks.
+// Exception: com.lagradost.cloudstream3.plugins.Plugin lives in the Android
+// *app* module upstream (it takes an android.content.Context), not in
+// `library`, so that single class stays mocked on desktop.
 sourceSets {
     main {
         java {
-            exclude("ai/netfly/bridge/mock/com/lagradost/**")
+            exclude { el ->
+                val p = el.path.replace('\\', '/')
+                p.startsWith("ai/netfly/bridge/mock/com/lagradost/") &&
+                    !p.endsWith("ai/netfly/bridge/mock/com/lagradost/cloudstream3/plugins/Plugin.java") &&
+                    !el.isDirectory
+            }
         }
     }
 }
@@ -41,9 +45,7 @@ dependencies {
     // scripts/build_jvm_bridge.sh and copied to libs/dex2jvm.jar.
     implementation(files("libs/dex2jvm.jar"))
 
-    // Official CloudStream extension API surface, the same coordinate used by
-    // community plugin builds. This is the preferred JVM path over piling more
-    // mocks on top of MainAPIKt, app.get, parsed<T> and extractor classes.
+    // Official CloudStream extension API surface (JVM target of `library`).
     implementation("com.github.recloudstream:cloudstream:pre-release")
 
     // JSON parsing for the stdio protocol.
@@ -52,10 +54,19 @@ dependencies {
     // CloudStream plugins call response.document / response.parsed (Jsoup).
     implementation("org.jsoup:jsoup:1.18.1")
 
-    // A .cs3 is Kotlin bytecode. Its classes reference kotlin.jvm.internal.*,
-    // kotlin.Unit, kotlin.coroutines.Continuation and kotlinx.coroutines.*.
+    // Real Kotlin runtime and coroutines (pure JVM, no Android dependency).
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+}
+
+// Print exactly what Gradle resolved for CloudStream, so CI shows whether the
+// JitPack artifact is a real JVM jar or an Android stub.
+tasks.register("printCloudstreamArtifacts") {
+    doLast {
+        configurations.runtimeClasspath.get().resolvedConfiguration.resolvedArtifacts
+            .filter { it.moduleVersion.id.group.contains("cloudstream") || it.moduleVersion.id.group.contains("lagradost") }
+            .forEach { println("CS-ARTIFACT ${it.moduleVersion.id} -> ${it.file.name} (${it.file.length()} bytes)") }
+    }
 }
 
 // Produce a single executable fat-jar so Rust can ship it under resources/jvm-bridge.jar
