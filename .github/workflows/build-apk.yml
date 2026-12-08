@@ -111,13 +111,12 @@ jobs:
           set -o pipefail
           {
             echo "=== STEP: icons (post-init) ==="; bash scripts/fetch_official_logo.sh
-            if [ ! -s netfly-logo.svg ]; then echo "!! official logo not fetched, cannot brand the APK"; exit 1; fi
+            test -s netfly-logo.svg || { echo "!! official logo not fetched, cannot brand the APK"; exit 1; }
             npx tauri icon netfly-logo.svg
             RES=src-tauri/gen/android/app/src/main/res
             if [ -d src-tauri/icons/android ]; then cp -r src-tauri/icons/android/* "$RES"/ || true; fi
             find "$RES" -path '*mipmap-anydpi*' -name 'ic_launcher*.xml' -print -delete || true
-            echo "--- launcher icons now in the APK project ---"; find "$RES" -name 'ic_launcher*' | sort
-            sha256sum "$RES"/mipmap-xxxhdpi/ic_launcher.png src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png 2>/dev/null || true
+            find "$RES" -name 'ic_launcher*' | sort
             cp "$RES"/mipmap-xxxhdpi/ic_launcher.png android-launcher-preview.png 2>/dev/null || true
           } 2>&1 | tee -a "$LOG"
       - name: Restrict ABIs (safe patch, reverted if it breaks the file)
@@ -139,7 +138,7 @@ jobs:
                   if s.count("{")==s.count("}"): open(p,"w",encoding="utf-8").write(s); print("abiFilters injected")
                   else: print("!! unbalanced braces after patch, not writing")
           PY
-            if ! python3 -c "s=open('$F',encoding='utf-8').read();raise SystemExit(0 if s.count('{')==s.count('}') else 1)"; then echo "!! patched file looks broken, restoring the original"; mv "$F.bak" "$F"; fi
+            if ! python3 -c "s=open('$F',encoding='utf-8').read();raise SystemExit(0 if s.count('{')==s.count('}') else 1)"; then mv "$F.bak" "$F"; fi
             grep -n 'abiFilters' "$F" || echo "(no abiFilters in the final file)"
           } 2>&1 | tee -a "$LOG"
       - name: Build APK (release first, debug as a last resort)
@@ -147,16 +146,44 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          echo "=== STEP: tauri android build ===" >> "$LOG"
+          set -o pipefail
           MODE=none
-          echo "--- attempt 1: release, aarch64 ---" | tee -a "$LOG"
-          npx tauri android build --apk --target aarch64 --ci 2>&1 | tee -a "$LOG"
-          [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-arm64
-          if [ "$MODE" = none ]; then echo "--- attempt 2: release, split per abi ---" | tee -a "$LOG"; npx tauri android build --apk --split-per-abi --target aarch64 armv7 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] && MODE=release-split; fi
-          if [ "$MODE" = none ]; then echo "--- attempt 3: debug, aarch64 ---" | tee -a "$LOG"; npx tauri android build --apk --debug --target aarch64 --ci 2>&1 | tee -a "$LOG"; [ "${PIPESTATUS[0]}" = 0 ] && MODE=debug-arm64; fi
-          echo "build mode: $MODE" | tee -a "$LOG"; echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-      # !cancelled(): a run killed by cancel-in-progress leaves the build step
-      # with no output at all, which used to be reported as "no APK produced".
+          run_build() {
+            local label="$1"; shift
+            echo "--- $label ---" | tee -a "$LOG"
+            if npx tauri android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then
+              MODE="$label"
+              return 0
+            fi
+            return 1
+          }
+          echo "=== STEP: tauri android build ===" >> "$LOG"
+          run_build release-arm64 --target aarch64 || \
+            run_build release-split --split-per-abi --target aarch64 armv7 || \
+            run_build debug-arm64 --debug --target aarch64 || true
+          echo "build mode: $MODE" | tee -a "$LOG"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "--- APKs directly after the Tauri command ---" | tee -a "$LOG"
+          find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; 2>/dev/null | tee -a "$LOG" || true
+      - name: Gradle fallback when Tauri produced no APK
+        id: gradle_fallback
+        if: always() && !cancelled()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          if find src-tauri/gen/android -type f -name '*.apk' -print -quit | grep -q .; then
+            echo "Tauri already produced an APK; Gradle fallback not needed" | tee -a "$LOG"
+            echo "used=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "=== STEP: Gradle fallback (assembleRelease) ==="
+            cd src-tauri/gen/android
+            chmod +x gradlew
+            ./gradlew :app:assembleRelease --stacktrace
+            echo "used=true" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee -a "$LOG"
       - name: Sign, verify and collect APKs
         id: collect
         if: always() && !cancelled()
@@ -164,15 +191,17 @@ jobs:
         run: |
           set -o pipefail
           {
-            echo "=== STEP: sign + collect apk (mode ${{ steps.build.outputs.mode }}) ==="; mkdir -p out raw
-            find src-tauri/gen/android -name '*.apk' -print -exec cp {} raw/ \; 2>/dev/null || true; ls -la raw || true
+            echo "=== STEP: sign + collect apk (mode '${{ steps.build.outputs.mode }}', gradle fallback '${{ steps.gradle_fallback.outputs.used }}') ==="; mkdir -p out raw
+            find src-tauri/gen/android -type f -name '*.apk' -print -exec cp {} raw/ \; 2>/dev/null || true
+            echo "--- all Gradle output files ---"; find src-tauri/gen/android/app/build/outputs -type f -maxdepth 8 -print 2>/dev/null || true
+            ls -la raw || true
             if ! ls raw/*.apk >/dev/null 2>&1; then echo "!! no apk produced at all"; echo "has_apk=false" >> "$GITHUB_OUTPUT"; exit 0; fi
             V="$(node -p "require('./package.json').version")"
             for f in raw/*.apk; do
               [ -f "$f" ] || continue; case "$f" in *-aligned.apk) continue ;; esac
               base="$(basename "$f" .apk)"; case "$base" in *arm64*|*aarch64*) abi="arm64" ;; *armeabi*|*armv7*) abi="arm32" ;; *) abi="arm64" ;; esac
               aligned="raw/${base}-aligned.apk"; zipalign -p -f 4 "$f" "$aligned" || cp "$f" "$aligned"; target="out/netfly_${V}_${abi}.apk"
-              if apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" --out "$target" "$aligned"; then echo "signed: $target"; else echo "!! apksigner failed on $f, keeping the build's own signature"; cp "$f" "$target"; fi
+              apksigner sign --ks "$NETFLY_KEYSTORE" --ks-key-alias netfly --ks-pass "pass:$NETFLY_KEYSTORE_PW" --key-pass "pass:$NETFLY_KEYSTORE_PW" --out "$target" "$aligned"
             done
             first="$(ls out/*_arm64.apk 2>/dev/null | head -n1)"; [ -n "$first" ] && cp "$first" out/netfly-latest-arm64.apk
             [ -f android-launcher-preview.png ] && cp android-launcher-preview.png out/; rm -f out/*.idsig
@@ -184,20 +213,12 @@ jobs:
         run: |
           set -eo pipefail
           {
-            echo "=== STEP: apksigner verify + size gate ==="
-            FAIL=0
+            echo "=== STEP: apksigner verify + size gate ==="; FAIL=0
             for f in out/*.apk; do
-              SZ="$(stat -c%s "$f")"; MB=$((SZ/1024/1024))
-              echo "--- $f : ${MB} MB (${SZ} bytes)"
-              # A real Netfly APK is ~17 MB. Anything under 10 MB means the
-              # native library or the assets are missing: never publish that.
-              if [ "$SZ" -lt 10485760 ]; then echo "!! $f is only ${MB} MB, refusing to publish a truncated APK"; FAIL=1; fi
-              if apksigner verify --verbose --print-certs "$f"; then
-                echo "signature OK for $f"
-              else
-                echo "!! apksigner verify FAILED for $f"; FAIL=1
-              fi
-              if [ "$MB" -gt 60 ]; then echo "!! WARNING: $f exceeds the 60 MB target (${MB} MB)"; fi
+              SZ="$(stat -c%s "$f")"; MB=$((SZ/1024/1024)); echo "--- $f : ${MB} MB (${SZ} bytes)"
+              if [ "$SZ" -lt 10485760 ]; then echo "!! $f is only ${MB} MB, refusing a truncated APK"; FAIL=1; fi
+              if apksigner verify --verbose --print-certs "$f"; then echo "signature OK for $f"; else echo "!! apksigner verify FAILED for $f"; FAIL=1; fi
+              if [ "$MB" -gt 60 ]; then echo "!! WARNING: $f exceeds 60 MB (${MB} MB)"; fi
             done
             exit "$FAIL"
           } 2>&1 | tee -a "$LOG"
@@ -205,7 +226,7 @@ jobs:
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'').replace(/\/+\$/,'');const base=r2?r2+'/android/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));console.log(JSON.stringify(manifest,null,2));"
+          node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const base=r2?r2+'/android/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));"
       - name: Publish to GitHub Release (mirror)
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
@@ -213,12 +234,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -o pipefail
           gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main." --latest
           gh release upload native-latest out/* --clobber
           V="$(node -p "require('./package.json').version")"
-          gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do echo "deleting stale asset: $name"; gh release delete-asset native-latest "$name" --yes || true; done
-          echo "--- assets now in the release ---"; gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
+          gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do gh release delete-asset native-latest "$name" --yes || true; done
       - name: Upload to Cloudflare R2 (primary)
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
         continue-on-error: true
@@ -227,10 +246,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
-          set -o pipefail
           for f in out/*.apk; do aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive; done
           [ -f out/latest-android.json ] && aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache"
       - name: Always publish the build log as an artifact
@@ -249,7 +265,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PR="${{ github.event.pull_request.number }}"
-          { echo "### build-apk: no APK produced (${{ github.event_name }}, ${GITHUB_SHA::7})"; echo '```'; grep -nE 'error|FAILURE|What went wrong|Execution failed' "$LOG" | tail -n 40 || true; echo '--- tail ---'; tail -c 6000 "$LOG" 2>/dev/null || echo "(apk.log absent)"; echo '```'; } > body.md
+          { echo "### build-apk: no APK produced (${{ github.event_name }}, ${GITHUB_SHA::7})"; echo '```'; grep -nE 'error|FAILURE|What went wrong|Execution failed' "$LOG" | tail -n 60 || true; echo '--- tail ---'; tail -c 8000 "$LOG" 2>/dev/null || echo "(apk.log absent)"; echo '```'; } > body.md
           cat body.md
           if [ -n "$PR" ]; then gh pr comment "$PR" --body-file body.md || true; fi
           exit 1
