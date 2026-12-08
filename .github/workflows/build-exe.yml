@@ -117,6 +117,29 @@ jobs:
           ls out/*.msi >/dev/null 2>&1 || { echo 'MSI missing'; exit 1; }
           echo "=== collect OK ===" | tee -a exe.log
 
+      # Preuve que le pont JVM et le JRE compact sont REELLEMENT dans
+      # l'installateur. Un MSI sans eux pese ~5 Mo ; avec le JRE jlink il
+      # depasse largement 25 Mo. Sans ce controle, un MSI "vert" pouvait
+      # etre publie alors que l'app repondait "jvm-bridge.jar not found"
+      # sur la machine de l'utilisateur.
+      - name: Verify the installer really embeds the JVM runtime
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "=== STEP: verify bundled runtime size ==="
+            MSI="$(ls out/*.msi | head -n1)"
+            SIZE=$(wc -c < "$MSI")
+            echo "installer: $MSI  bytes: $SIZE"
+            if [ "$SIZE" -lt 25000000 ]; then
+              echo "FAIL: the MSI is smaller than 25 MB, the compact JRE is not inside."
+              echo "      resources/ listing:"
+              ls -la src-tauri/resources || true
+              exit 1
+            fi
+            echo "OK: installer embeds the JVM runtime."
+          } 2>&1 | tee -a exe.log
+
       - name: Build latest.json
         if: github.ref == 'refs/heads/main'
         shell: bash
@@ -132,7 +155,7 @@ jobs:
           gh release upload native-latest out/* --clobber
           V="$(node -p "require('./package.json').version")"
           gh release view native-latest --json assets -q '.assets[].name' \
-            | grep -E '\.(msi|exe|sig)$' | grep -v "_${V}_" | while read -r name; do
+            | grep -E '\.(msi|exe|sig)$' | grep -v "_${V}_" | grep -v '^Netfly-latest' | while read -r name; do
                 echo "deleting stale asset: $name"
                 gh release delete-asset native-latest "$name" --yes || true
               done
