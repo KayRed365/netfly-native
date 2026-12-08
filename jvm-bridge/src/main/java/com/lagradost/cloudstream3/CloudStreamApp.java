@@ -1,34 +1,24 @@
 package com.lagradost.cloudstream3;
 
+import android.content.Context;
+
 /**
- * Minimal stub for CloudStreamApp.
- * Movix calls CloudStreamApp to retrieve a remotely-fetched base URL.
- * On the JVM bridge we just return a sensible empty string so the class
- * is found and the plugin can continue loading.
+ * Desktop stand-in for the Android-only CloudStreamApp (app module upstream).
+ * Kotlin plugins compile `CloudStreamApp.context` to
+ * `CloudStreamApp.Companion.getContext()`, so we expose exactly that shape.
  */
 public class CloudStreamApp {
 
-    private static CloudStreamApp instance;
+    public static final CloudStreamApp.Companion Companion = makeCompanion();
 
-    /** Kotlin companion / companion-object accessor used by some plugins. */
-    public static CloudStreamApp getInstance() {
-        if (instance == null) instance = new CloudStreamApp();
-        return instance;
+    private static CloudStreamApp.Companion makeCompanion() {
+        return new CloudStreamApp.Companion();
     }
 
-    // Some plugins call CloudStreamApp.context to obtain a Context.
-    public android.content.Context context = new android.content.Context();
-
-    // Some plugins call getSharedPreferences on the app.
-    public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
-        return new android.content.SharedPreferences();
+    public static final class Companion {
+        private final Context ctx = new Context();
+        Companion() {}
+        public Context getContext() { return ctx; }
+        public void setContext(Context ignored) {}
     }
-
-    // Allow companion-object-style: CloudStreamApp.Companion.getContext()
-    public static class Companion {
-        private static final Companion INSTANCE = new Companion();
-        public static Companion getINSTANCE() { return INSTANCE; }
-        public android.content.Context getContext() { return new android.content.Context(); }
-    }
-    public static final Companion Companion = Companion.INSTANCE;
 }

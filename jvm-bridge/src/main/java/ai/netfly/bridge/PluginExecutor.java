@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.MainAPI;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -17,6 +18,29 @@ import java.util.Map;
 /** Loads a real .cs3 plugin, calls load(), then executes search(query). */
 final class PluginExecutor {
     private PluginExecutor() {}
+
+    /** Invoke the plugin's own load(...) first; inherited no-arg load() is a fallback. */
+    private static String invokeLoad(Class<?> cls, Object instance) throws Throwable {
+        for (Method m : cls.getDeclaredMethods()) {
+            if (!"load".equals(m.getName()) || m.isBridge() || m.isSynthetic()) continue;
+            Class<?>[] types = m.getParameterTypes();
+            Object[] args = new Object[types.length];
+            boolean supported = true;
+            for (int i = 0; i < types.length; i++) {
+                if (types[i].getName().equals("android.content.Context")) args[i] = new android.content.Context();
+                else if (types[i].getName().equals("kotlin.coroutines.Continuation")) { supported = false; break; }
+                else args[i] = null;
+            }
+            if (!supported) continue;
+            m.setAccessible(true);
+            try { m.invoke(instance, args); }
+            catch (InvocationTargetException ite) { throw ite.getCause() != null ? ite.getCause() : ite; }
+            return "declared load(" + types.length + " args)";
+        }
+        Method load = SuspendCaller.find(cls, "load", 0);
+        if (load != null) { SuspendCaller.call(instance, load); return "inherited load()"; }
+        return null;
+    }
 
     static Map<String, Object> loadPlugin(String cs3Path, String entryClass) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -31,51 +55,12 @@ final class PluginExecutor {
                 if (f != null) { f.setAccessible(true); f.set(instance, cs3Path); }
             } catch (Exception ignored) {}
             out.put("instantiated", true);
-
-            // Try load() with arity 0 first, then arity 1 (Context), then arity 2.
-            boolean loaded = false;
-            for (int arity : new int[]{0, 1, 2}) {
-                Method load = SuspendCaller.find(cls, "load", arity);
-                if (load == null) continue;
-                try {
-                    if (arity == 0) {
-                        SuspendCaller.call(instance, load);
-                    } else if (arity == 1) {
-                        // load(Context) — pass a mock Context
-                        SuspendCaller.call(instance, load, new android.content.Context());
-                    } else {
-                        SuspendCaller.call(instance, load, new android.content.Context(), null);
-                    }
-                    loaded = true;
-                    break;
-                } catch (Throwable t2) {
-                    // try next arity
-                }
-            }
-            if (!loaded) {
-                // last-ditch: try invoking the first method named "load" regardless of params
-                for (Method m : cls.getDeclaredMethods()) {
-                    if (!"load".equals(m.getName())) continue;
-                    m.setAccessible(true);
-                    try {
-                        Object[] args = new Object[m.getParameterCount()];
-                        // fill Context slots
-                        Class<?>[] types = m.getParameterTypes();
-                        for (int i = 0; i < types.length; i++) {
-                            String tn = types[i].getName();
-                            if (tn.contains("Context")) args[i] = new android.content.Context();
-                        }
-                        m.invoke(instance, args);
-                        loaded = true;
-                        break;
-                    } catch (Throwable ignored) {}
-                }
-            }
-            if (!loaded) {
+            String how = invokeLoad(cls, instance);
+            if (how == null) {
                 out.put("stage", "load"); out.put("ok", false);
                 out.put("error", "no load() method on " + entryClass); return out;
             }
-
+            out.put("loadedVia", how);
             out.put("stage", "loaded");
             List<MainAPI> current = providers();
             List<Map<String, Object>> registered = new ArrayList<>();
@@ -83,10 +68,9 @@ final class PluginExecutor {
                 MainAPI api = current.get(i);
                 Map<String, Object> p = new LinkedHashMap<>();
                 p.put("name", api.getName());
-                p.put("mainUrl", api.getMainUrl());
+                p.put("mainUrl", safeMainUrl(api));
                 p.put("lang", api.getLang());
                 p.put("className", api.getClass().getName());
-                p.put("hasMainPage", api.getHasMainPage());
                 registered.add(p);
             }
             out.put("providers", registered);
@@ -97,6 +81,10 @@ final class PluginExecutor {
         return out;
     }
 
+    private static String safeMainUrl(MainAPI api) {
+        try { return api.getMainUrl(); } catch (Throwable t) { return "<error: " + t.getClass().getSimpleName() + ">"; }
+    }
+
     static Map<String, Object> search(String cs3Path, String entryClass, String providerName, String query) {
         int before = providers().size();
         Map<String, Object> out = loadPlugin(cs3Path, entryClass);
@@ -105,17 +93,13 @@ final class PluginExecutor {
         List<MainAPI> current = providers();
         for (int i = before; i < current.size(); i++) {
             MainAPI api = current.get(i);
-            if (providerName == null || providerName.isBlank() || providerName.equalsIgnoreCase(api.getName())) {
-                target = api; break;
-            }
+            if (providerName == null || providerName.isBlank() || "null".equals(providerName)
+                    || providerName.equalsIgnoreCase(api.getName())) { target = api; break; }
         }
-        if (target == null && !current.isEmpty()) {
-            // fall back to the first registered provider regardless of name
-            target = current.get(before);
-        }
+        if (target == null && current.size() > before) target = current.get(before);
         if (target == null) {
             out.put("stage", "search"); out.put("ok", false);
-            out.put("error", "no provider registered after load()"); return out;
+            out.put("error", "no provider registered by load()"); return out;
         }
         out.put("searchProvider", target.getName()); out.put("query", query);
         try {
@@ -140,7 +124,6 @@ final class PluginExecutor {
         return out;
     }
 
-    /** Official library-jvm exposes APIHolder as a Kotlin object. */
     @SuppressWarnings("unchecked")
     private static List<MainAPI> providers() {
         try {
@@ -150,14 +133,12 @@ final class PluginExecutor {
         return Collections.emptyList();
     }
 
-    /** extractorApis is a top-level Kotlin property in utils/ExtractorApi.kt. */
     private static int extractorCount() {
         try {
             Class<?> kt = Class.forName("com.lagradost.cloudstream3.utils.ExtractorApiKt");
             Object value = kt.getMethod("getExtractorApis").invoke(null);
             if (value instanceof Collection<?> collection) return collection.size();
-            Method size = value.getClass().getMethod("size");
-            Object n = size.invoke(value);
+            Object n = value.getClass().getMethod("size").invoke(value);
             return n instanceof Number ? ((Number) n).intValue() : -1;
         } catch (Throwable ignored) { return -1; }
     }
@@ -166,7 +147,7 @@ final class PluginExecutor {
         List<Map<String, Object>> out = new ArrayList<>(); if (raw == null) return out;
         Object listLike = raw;
         if (!(raw instanceof Iterable)) {
-            for (String name : new String[]{"getList", "getItems", "getResults", "component1"}) {
+            for (String name : new String[]{"getItems", "getList", "getResults", "component1"}) {
                 try { Method g = raw.getClass().getMethod(name); g.setAccessible(true); Object v = g.invoke(raw); if (v instanceof Iterable) { listLike = v; break; } }
                 catch (Exception ignored) {}
             }
