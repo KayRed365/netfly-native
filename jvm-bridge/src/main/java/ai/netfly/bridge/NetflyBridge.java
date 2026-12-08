@@ -10,20 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * NetflyBridge — the JVM process that the Rust shell spawns on Windows/macOS/Linux.
- *
- * <p>Protocol: one JSON object per line on stdin → one JSON object per line on stdout.
- * stderr is left for logs and traces (Rust inherits it and forwards to its own logger).
- *
- * <p>Supported actions:
- * <pre>
- *   { "action": "health" }
- *   { "action": "invoke",
- *     "pluginPath": "/path/to/plugin.cs3",
- *     "className":  "com.example.MyPlugin",
- *     "method":     "search",
- *     "args":       { "query": "...", "page": 1 } }
- * </pre>
+ * NetflyBridge — JVM process spawned by the Rust shell on desktop.
+ * Protocol: one JSON object per stdin line, one JSON object per stdout line.
  */
 public final class NetflyBridge {
 
@@ -31,49 +19,38 @@ public final class NetflyBridge {
     private static final AtomicBoolean ALIVE = new AtomicBoolean(true);
 
     public static void main(String[] args) throws IOException {
-        // Flush stdout after every write; Rust reads line by line and would
-        // block forever on a write that stays in the BufferedWriter's buffer.
         PrintStream out = new PrintStream(
-                new BufferedOutputStream(System.out), true /* autoFlush */, StandardCharsets.UTF_8);
+                new BufferedOutputStream(System.out), true, StandardCharsets.UTF_8);
         BufferedReader in = new BufferedReader(
                 new InputStreamReader(System.in, StandardCharsets.UTF_8));
 
-        // Warm the class-hierarchy oracle in the background so the first
-        // actual plugin call does not pay the whole startup cost.
         PluginLoader.warmUp();
-
         log("NetflyBridge ready");
 
         String line;
         while (ALIVE.get() && (line = in.readLine()) != null) {
             if (line.isBlank()) continue;
-            String response = handleRequest(line);
-            out.println(response);
+            out.println(handleRequest(line));
         }
     }
-
-    // ------------------------------------------------------------------ //
-    //  Request dispatch                                                     //
-    // ------------------------------------------------------------------ //
 
     private static String handleRequest(String rawLine) {
         try {
             JsonObject req = GSON.fromJson(rawLine, JsonObject.class);
-            String id     = opt(req, "id");
+            String id = opt(req, "id");
             String action = opt(req, "action");
 
             JsonObject result = switch (action == null ? "" : action) {
                 case "health" -> handleHealth();
+                case "inspect" -> handleInspect(req);
                 case "invoke" -> handleInvoke(req);
-                case "quit"  -> { ALIVE.set(false); yield ok(id, null); }
-                default      -> error(id, "UNKNOWN_ACTION", "Unknown action: " + action, null);
+                case "quit" -> { ALIVE.set(false); yield ok(id, null); }
+                default -> error(id, "UNKNOWN_ACTION", "Unknown action: " + action, null);
             };
             if (!result.has("id") && id != null) result.addProperty("id", id);
             return GSON.toJson(result);
-
         } catch (Exception ex) {
-            JsonObject err = error(null, "INTERNAL", ex.getMessage(), stackTrace(ex));
-            return GSON.toJson(err);
+            return GSON.toJson(error(null, "INTERNAL", ex.getMessage(), stackTrace(ex)));
         }
     }
 
@@ -85,18 +62,26 @@ public final class NetflyBridge {
         return ok(null, data);
     }
 
+    private static JsonObject handleInspect(JsonObject req) {
+        String pluginPath = req.has("pluginPath") ? req.get("pluginPath").getAsString() : null;
+        String id = opt(req, "id");
+        if (pluginPath == null || pluginPath.isBlank()) {
+            return error(id, "MISSING_PARAMS", "inspect requires pluginPath", null);
+        }
+        return ok(id, GSON.toJsonTree(PluginLoader.inspect(pluginPath)));
+    }
+
     private static JsonObject handleInvoke(JsonObject req) {
         String pluginPath = req.has("pluginPath") ? req.get("pluginPath").getAsString() : null;
-        String className  = req.has("className")  ? req.get("className").getAsString()  : null;
-        String method     = req.has("method")     ? req.get("method").getAsString()     : null;
-        JsonElement args  = req.has("args")       ? req.get("args")                     : null;
-        String id         = opt(req, "id");
+        String className = req.has("className") ? req.get("className").getAsString() : null;
+        String method = req.has("method") ? req.get("method").getAsString() : null;
+        JsonElement args = req.has("args") ? req.get("args") : null;
+        String id = opt(req, "id");
 
         if (pluginPath == null || className == null || method == null) {
             return error(id, "MISSING_PARAMS",
                     "invoke requires pluginPath, className, and method", null);
         }
-
         try {
             Object result = PluginLoader.invoke(pluginPath, className, method, args);
             return ok(id, GSON.toJsonTree(result));
@@ -104,10 +89,6 @@ public final class NetflyBridge {
             return error(id, pe.code(), pe.getMessage(), pe.details());
         }
     }
-
-    // ------------------------------------------------------------------ //
-    //  Helpers                                                              //
-    // ------------------------------------------------------------------ //
 
     static JsonObject ok(String id, JsonElement result) {
         JsonObject o = new JsonObject();
