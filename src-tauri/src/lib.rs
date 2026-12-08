@@ -103,7 +103,10 @@ pub fn run() {
 
             app.manage(AppState {
                 torrents: Arc::new(AsyncMutex::new(None)),
-                jvm: Arc::new(AsyncMutex::new(jvm_bridge::JvmBridge::new(data_dir.clone()))),
+                jvm: Arc::new(AsyncMutex::new(jvm_bridge::JvmBridge::new(
+                    &app.handle(),
+                    data_dir.clone(),
+                ))),
             });
             app.manage(repo::RepoManagerState::new(data_dir));
             Ok(())

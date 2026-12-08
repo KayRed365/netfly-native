@@ -1,0 +1,54 @@
+name: jvm-bridge
+
+on:
+  pull_request:
+    paths:
+      - "jvm-bridge/**"
+      - "scripts/build_jvm_bridge.sh"
+      - "src-tauri/src/jvm_bridge.rs"
+      - "src-tauri/src/lib.rs"
+      - ".github/workflows/jvm-bridge.yml"
+  push:
+    branches: [main]
+    paths:
+      - "jvm-bridge/**"
+      - "scripts/build_jvm_bridge.sh"
+      - "src-tauri/src/jvm_bridge.rs"
+      - "src-tauri/src/lib.rs"
+      - ".github/workflows/jvm-bridge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: JVM bridge (JDK 21 + dex2jvm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build dex2jvm and bridge
+        run: bash scripts/build_jvm_bridge.sh
+
+      - name: Verify bundled resource
+        run: |
+          test -s src-tauri/resources/jvm-bridge.jar
+          jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'ai/netfly/bridge/NetflyBridge.class'
+          jar tf src-tauri/resources/jvm-bridge.jar | grep -q 'io/github/kksimp/dex2jvm/DexConverter.class'
+
+      - name: Upload bridge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-bridge-${{ github.run_id }}
+          path: src-tauri/resources/jvm-bridge.jar
+          retention-days: 7
+          if-no-files-found: error

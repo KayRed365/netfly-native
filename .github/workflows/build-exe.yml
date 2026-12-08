@@ -34,6 +34,14 @@ jobs:
         with: { node-version: "22" }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri -> target }
@@ -48,6 +56,30 @@ jobs:
       - name: Install dependencies
         shell: bash
         run: npm install 2>&1 | tee -a exe.log
+
+      - name: Build and bundle JVM bridge with compact JRE 21
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "=== STEP: JVM bridge + dex2jvm ==="
+            bash scripts/build_jvm_bridge.sh
+            test -s src-tauri/resources/jvm-bridge.jar
+
+            echo "=== STEP: jlink compact JRE 21 ==="
+            rm -rf src-tauri/resources/jre
+            "$JAVA_HOME/bin/jlink" \
+              --add-modules java.base,java.desktop,java.logging,java.net.http,java.xml,jdk.unsupported \
+              --strip-debug --no-header-files --no-man-pages --compress=2 \
+              --output src-tauri/resources/jre
+            test -x src-tauri/resources/jre/bin/java.exe
+
+            echo "=== STEP: smoke-test exact bundled runtime ==="
+            RESPONSE="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -jar src-tauri/resources/jvm-bridge.jar | head -n1)"
+            echo "$RESPONSE"
+            node -e "const p=JSON.parse(process.argv[1]);if(p.ok!==true||p.result?.dex2jvmAvailable!==true)process.exit(1)" "$RESPONSE"
+            du -sh src-tauri/resources/jvm-bridge.jar src-tauri/resources/jre || true
+          } 2>&1 | tee -a exe.log
 
       - name: Generate icons from the official Netfly logo
         shell: bash
@@ -104,6 +136,9 @@ jobs:
                 echo "deleting stale asset: $name"
                 gh release delete-asset native-latest "$name" --yes || true
               done
+          cp out/*.msi "out/Netfly-latest-x64.msi" 2>/dev/null || true
+          cp out/*-setup.exe "out/Netfly-latest-x64-setup.exe" 2>/dev/null || true
+          gh release upload native-latest out/Netfly-latest-x64.msi out/Netfly-latest-x64-setup.exe --clobber || true
           echo "--- assets now in the release ---"
           gh release view native-latest --json assets -q '.assets[] | "\(.name)  \(.size)"'
 
