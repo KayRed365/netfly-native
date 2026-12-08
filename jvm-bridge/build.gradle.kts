@@ -54,8 +54,9 @@ sourceSets {
     }
 }
 
-// Pin the published pre-release build of the JVM target of `library`.
-val cloudstreamVersion = "pre-release"
+// Immutable JitPack build of upstream commit 5024ace2922a148d38df2a816b483b529789cf58.
+// `pre-release` is NOT a valid library-jvm version on JitPack (404 in CI).
+val cloudstreamVersion = "master-5024ace292-1"
 
 dependencies {
     // dex2jvm fat-jar is built from kksimp/dex2jvm sources by
@@ -66,32 +67,28 @@ dependencies {
     implementation("com.github.recloudstream.cloudstream:library-jvm:$cloudstreamVersion@jar")
 
     // library-jvm declares all of these as `implementation`, so they never reach
-    // our compile classpath through transitive resolution. Mirror them exactly;
-    // missing any one of them shows up as a NoClassDefFoundError at plugin run
-    // time, not at build time.
-    implementation("androidx.annotation:annotation-jvm:1.9.1")
-    implementation("org.jetbrains.kotlinx:atomicfu:0.26.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-io-core:0.6.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    implementation("com.fleeksoft.ksoup:ksoup:0.2.2")
-    implementation("io.ktor:ktor-http:3.0.3")
-    implementation("com.github.Blatzar:NiceHttp:0.4.13")
-    implementation("org.mozilla:rhino:1.7.15")
-    implementation("dev.whyoleg.cryptography:cryptography-core:0.4.0")
-    implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.4.0")
-    implementation("org.jetbrains.kotlin:kotlin-reflect:2.0.21")
+    // our classpath through transitive resolution. Versions mirror the set that
+    // resolves for this exact build in cloudstream-desktop.
+    implementation("androidx.annotation:annotation-jvm:1.10.0")
+    implementation("org.jsoup:jsoup:1.22.1")
+    implementation("org.jetbrains.kotlinx:atomicfu:0.33.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-io-core:0.9.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("com.fleeksoft.ksoup:ksoup:0.2.6")
+    implementation("io.ktor:ktor-http:3.5.0")
+    implementation("com.github.Blatzar:NiceHttp:0.4.18")
+    implementation("org.mozilla:rhino:1.8.1")
+    implementation("dev.whyoleg.cryptography:cryptography-core:0.6.0")
+    implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
+    implementation("org.jetbrains.kotlin:kotlin-reflect:2.4.0")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.0")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1")
 
     // JSON parsing for the stdio protocol.
     implementation("com.google.code.gson:gson:2.11.0")
-
-    // CloudStream plugins call response.document / response.parsed (Jsoup).
-    implementation("org.jsoup:jsoup:1.18.1")
-
-    // Real Kotlin runtime and coroutines (pure JVM, no Android dependency).
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.0.21")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
 }
 
 // Print exactly what Gradle resolved for CloudStream, so CI shows whether the
@@ -109,7 +106,7 @@ tasks.jar {
     archiveFileName = "jvm-bridge.jar"
     manifest { attributes["Main-Class"] = "ai.netfly.bridge.NetflyBridge" }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/9/module-info.class", "module-info.class")
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/versions/**/module-info.class", "module-info.class")
     from(configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) })
 }
 
