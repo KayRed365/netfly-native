@@ -38,3 +38,14 @@ impl JvmBridge {
 #[tauri::command] pub async fn jvm_bridge_health(state:State<'_,AppState>)->Result<BridgeResponse,String>{if cfg!(target_os="android"){return Err("the JVM bridge only runs on desktop".into());}state.jvm.lock().await.send(serde_json::json!({"id":"health","action":"health"})).await}
 #[tauri::command] pub async fn jvm_invoke_plugin(state:State<'_,AppState>,plugin_path:String,class_name:String,action:String,args:Value)->Result<BridgeResponse,String>{if cfg!(target_os="android"){return Err("desktop JVM invocation is unavailable on Android".into());}state.jvm.lock().await.send(serde_json::json!({"id":format!("plugin-{class_name}-{action}"),"action":"invoke","pluginPath":plugin_path,"className":class_name,"method":action,"args":args})).await}
 #[tauri::command] pub async fn jvm_search_plugins(app:AppHandle,state:State<'_,AppState>,plugins:Value,query:String)->Result<BridgeResponse,String>{if cfg!(target_os="android"){return Err("desktop JVM search is unavailable on Android".into());}state.jvm.lock().await.send_streamed(serde_json::json!({"id":format!("search-{query}"),"action":"searchMany","plugins":plugins,"query":query,"timeoutMs":5000}),&app).await}
+
+/// Runs the provider's real `loadLinks()` and returns normalized direct streams
+/// as `{host, lang, quality, url, type}`. `class_name` and `provider` are optional:
+/// the bridge falls back to the manifest entry class and the first provider.
+#[tauri::command] pub async fn jvm_load_links(state:State<'_,AppState>,plugin_path:String,class_name:Option<String>,provider:Option<String>,data:String)->Result<BridgeResponse,String>{
+    if cfg!(target_os="android"){return Err("desktop JVM loadLinks is unavailable on Android".into());}
+    let mut req=serde_json::json!({"id":"loadLinks","action":"loadLinks","pluginPath":plugin_path,"data":data});
+    if let Some(cls)=class_name{req["className"]=Value::String(cls);}
+    if let Some(prov)=provider{req["provider"]=Value::String(prov);}
+    state.jvm.lock().await.send(req).await
+}

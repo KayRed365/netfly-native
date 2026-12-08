@@ -117,6 +117,7 @@ pub fn run() {
             jvm_bridge::jvm_bridge_health,
             jvm_bridge::jvm_invoke_plugin,
             jvm_bridge::jvm_search_plugins,
+            jvm_bridge::jvm_load_links,
             torrent::torrent_add,
             torrent::torrent_stream_url,
             player::mpv_play,

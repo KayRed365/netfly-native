@@ -124,6 +124,25 @@ final class PluginExecutor {
         return out;
     }
 
+    /**
+     * Resolve a registered provider by public name. When the caller does not
+     * know the provider name yet (null/blank/"null"), use the first registered
+     * provider. This mirrors search() and lets loadLinks() target the provider
+     * that load() just registered.
+     */
+    static MainAPI providerNamed(String providerName) {
+        List<MainAPI> current = providers();
+        if (current.isEmpty()) return null;
+        if (providerName == null || providerName.isBlank() || "null".equalsIgnoreCase(providerName)) {
+            return current.get(0);
+        }
+        for (MainAPI api : current) {
+            try { if (providerName.equalsIgnoreCase(api.getName())) return api; }
+            catch (Throwable ignored) {}
+        }
+        return current.get(0);
+    }
+
     @SuppressWarnings("unchecked")
     private static List<MainAPI> providers() {
         try {
