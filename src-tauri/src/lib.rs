@@ -16,8 +16,12 @@
 //!               Both paths can mix a separate audio track onto the video at
 //!               playback time (4K VO torrent + extracted VF), without
 //!               re-encoding anything.
+//! - `ota`       Update check/install as app commands, so the remote PWA
+//!               (Railway) shown in the window can drive OTA on both
+//!               Windows (signed updater) and Android (APK intent).
 
 mod jvm_bridge;
+mod ota;
 mod player;
 mod repo;
 mod torrent;
@@ -45,9 +49,11 @@ fn native_platform() -> &'static str {
     }
 }
 
+/// Version of the installed binary. Reads the bundle version (set by CI to
+/// 0.1.<run_number>), not CARGO_PKG_VERSION, so OTA compares the right thing.
 #[tauri::command]
-fn native_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+fn native_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
 }
 
 fn install_crash_log() {
@@ -113,6 +119,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             native_platform,
             native_version,
+            ota::native_check_update,
+            ota::native_install_update,
             repo::repo_list_plugins,
             repo::repo_install_plugin,
             repo::repo_install_all,
