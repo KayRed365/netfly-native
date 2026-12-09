@@ -3,21 +3,26 @@
  * screen of the CloudStream app: list the installed repositories, add one by
  * URL, remove a user-added one. Built-in repositories can be toggled off but
  * never deleted, so the app always keeps a working default set.
+ *
+ * Enabling a repository (or adding one) downloads every plugin it lists in the
+ * background: there is no per-plugin "Install" button anywhere. A repository
+ * being downloaded shows a spinner; once done its plugins appear as "Prêt".
  */
 import { useState } from "react";
 import {
   addCustomRepo,
   removeCustomRepo,
   RepoError,
-  type CsRepo,
-  type RepoResult
+  type CsRepo
 } from "../lib/repos";
 
 interface ExtensionsManagerProps {
   repos: CsRepo[];
   enabled: Record<string, boolean>;
-  results: RepoResult[];
-  busy: boolean;
+  /** How many plugins are currently on disk, all repositories combined. */
+  installedCount: number;
+  /** Repositories whose background download is still running. */
+  busyRepos: Record<string, boolean>;
   onToggle: (id: string) => void;
   onCustomChange: (next: CsRepo[]) => void;
 }
@@ -25,8 +30,8 @@ interface ExtensionsManagerProps {
 export function ExtensionsManager({
   repos,
   enabled,
-  results,
-  busy,
+  installedCount,
+  busyRepos,
   onToggle,
   onCustomChange
 }: ExtensionsManagerProps) {
@@ -52,14 +57,6 @@ export function ExtensionsManager({
     onCustomChange(removeCustomRepo(repo.id));
   };
 
-  const stateLabel = (repo: CsRepo) => {
-    if (!enabled[repo.id]) return "désactivé";
-    const res = results.find((r) => r.repo.id === repo.id);
-    if (res?.error) return "erreur";
-    if (res) return `${res.plugins.length} plugins${res.cached ? " (cache)" : ""}`;
-    return busy ? "…" : "—";
-  };
-
   return (
     <div className="ext">
       <div className="ext__head">
@@ -68,6 +65,11 @@ export function ExtensionsManager({
           {adding ? "Annuler" : "+ Ajouter un dépôt"}
         </button>
       </div>
+
+      <p className="ext__hint">
+        Activer un dépôt télécharge automatiquement tous ses plugins en arrière-plan.
+        {installedCount > 0 ? ` ${installedCount} plugins prêts hors ligne.` : ""}
+      </p>
 
       {adding && (
         <div className="ext__form">
@@ -95,51 +97,67 @@ export function ExtensionsManager({
       )}
 
       <ul className="ext__list">
-        {repos.map((repo) => (
-          <li key={repo.id} className="ext__row">
-            <label className="ext__main">
-              <input
-                type="checkbox"
-                checked={!!enabled[repo.id]}
-                onChange={() => onToggle(repo.id)}
-              />
-              <span className="ext__text">
-                <span className="ext__name">
-                  {repo.name}
-                  {repo.custom && <span className="ext__tag">perso</span>}
+        {repos.map((repo) => {
+          const busy = !!busyRepos[repo.id];
+          return (
+            <li key={repo.id} className="ext__row">
+              <label className="ext__main">
+                <input
+                  type="checkbox"
+                  checked={!!enabled[repo.id]}
+                  onChange={() => onToggle(repo.id)}
+                />
+                <span className="ext__text">
+                  <span className="ext__name">
+                    {repo.name}
+                    {repo.custom && <span className="ext__tag">perso</span>}
+                  </span>
+                  <span className="ext__url" title={repo.url}>
+                    {repo.url}
+                  </span>
                 </span>
-                <span className="ext__url" title={repo.url}>
-                  {repo.url}
+              </label>
+
+              <span className="ext__state">
+                {busy ? (
+                  <span className="ext__busy">
+                    <span className="plugin-search__spinner" aria-hidden="true" />
+                    téléchargement…
+                  </span>
+                ) : enabled[repo.id] ? (
+                  <span className="ext__ready">Prêt</span>
+                ) : (
+                  "désactivé"
+                )}
+              </span>
+
+              {repo.custom ? (
+                <button
+                  className="ext__del"
+                  onClick={() => remove(repo)}
+                  aria-label={`Supprimer ${repo.name}`}
+                  title="Supprimer ce dépôt"
+                >
+                  {/* Trash icon, drawn inline so no icon font is needed. */}
+                  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                    <path
+                      d="M4 7h16M10 11v6M14 11v6M5 7l1 13a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-13M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              ) : (
+                <span className="ext__builtin" title="Dépôt fourni avec Netfly">
+                  intégré
                 </span>
-              </span>
-            </label>
-            <span className="ext__state">{stateLabel(repo)}</span>
-            {repo.custom ? (
-              <button
-                className="ext__del"
-                onClick={() => remove(repo)}
-                aria-label={`Supprimer ${repo.name}`}
-                title="Supprimer ce dépôt"
-              >
-                {/* Trash icon, drawn inline so no icon font is needed. */}
-                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                  <path
-                    d="M4 7h16M10 11v6M14 11v6M5 7l1 13a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-13M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </button>
-            ) : (
-              <span className="ext__builtin" title="Dépôt fourni avec Netfly">
-                intégré
-              </span>
-            )}
-          </li>
-        ))}
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

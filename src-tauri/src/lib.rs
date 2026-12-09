@@ -5,7 +5,8 @@
 //! the whole app:
 //!
 //! - `repo`      CloudStream RepoManager: reads repo.json / plugins.json,
-//!               filters by language and media type, downloads .cs3 files.
+//!               filters by language and media type, downloads .cs3 files
+//!               automatically in the background and keeps a local manifest.
 //! - `jvm_bridge` Talks to the embedded JRE (EXE only) over stdio JSON-lines,
 //!               which hosts dex2jvm + Android mocks + the loaded plugin.
 //! - `torrent`   librqbit session wrapper: add a torrent/magnet, expose a
@@ -114,6 +115,10 @@ pub fn run() {
             native_version,
             repo::repo_list_plugins,
             repo::repo_install_plugin,
+            repo::repo_install_all,
+            repo::repo_installed_plugins,
+            repo::repo_remove_plugin,
+            repo::repo_remove_repo,
             jvm_bridge::jvm_bridge_health,
             jvm_bridge::jvm_invoke_plugin,
             jvm_bridge::jvm_search_plugins,

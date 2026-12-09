@@ -4,6 +4,7 @@
 .ext__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ext__head h2 { margin: 0; }
 .ext__add { padding: 8px 14px; border-radius: 999px; font-size: .88rem; }
+.ext__hint { margin: 0; color: #9b968c; font-size: .84rem; }
 
 .ext__form {
   display: grid; gap: 10px; padding: 14px;
@@ -30,12 +31,32 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 52ch;
 }
 .ext__state { color: #9b968c; font-size: .82rem; white-space: nowrap; }
+.ext__busy { display: inline-flex; align-items: center; gap: 8px; color: #d4af5a; }
+.ext__busy .plugin-search__spinner { width: 14px; height: 14px; }
+.ext__ready, .badge--ready {
+  display: inline-block; font-size: .72rem; font-weight: 800; letter-spacing: .04em;
+  padding: 3px 10px; border-radius: 999px;
+  color: #0b1f12; background: #3fbf6f;
+}
 .ext__builtin { color: #5f594e; font-size: .72rem; white-space: nowrap; }
 .ext__del {
   display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
   border-radius: 10px; background: transparent; border: 1px solid #4a3a26; color: #d7b86d;
 }
 .ext__del:hover { background: #3a1f1f; border-color: #8a4040; color: #ffb4a3; }
+
+/* ---------------- background install progress ---------------- */
+
+.install-progress { display: grid; gap: 6px; margin-top: 12px; }
+.install-progress__bar {
+  display: block; height: 6px; border-radius: 999px; overflow: hidden; background: #241f18;
+}
+.install-progress__fill {
+  display: block; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, #9b7b34, #d4af5a); transition: width .25s ease;
+}
+.install-progress__label { color: #d7b86d; font-size: .82rem; }
+.plugin-list__empty { color: #9b968c; justify-content: flex-start; }
 
 /* ---------------- parallel plugin search ---------------- */
 
