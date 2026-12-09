@@ -118,6 +118,7 @@ pub fn run() {
             repo::repo_install_all,
             repo::repo_installed_plugins,
             repo::repo_remove_plugin,
+            repo::repo_remove_repo,
             jvm_bridge::jvm_bridge_health,
             jvm_bridge::jvm_invoke_plugin,
             jvm_bridge::jvm_search_plugins,
