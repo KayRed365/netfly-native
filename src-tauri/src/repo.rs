@@ -22,12 +22,22 @@
 //! at startup (verifying each file still exists) so the JVM bridge loads
 //! plugins straight from disk with no network, and the account-sync layer
 //! reconciles it against the per-profile list stored in Supabase.
+//!
+//! Serialization note: Tauri hands command return values to JavaScript as-is,
+//! so every field crossing that boundary is renamed to the camelCase name the
+//! TypeScript side actually reads. `installed_path` serialized verbatim was a
+//! real bug: `App.tsx` filters on `installedPath`, so a fully populated
+//! plugins/ directory produced an empty search list.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, State};
+
+/// One hour, matching the TypeScript repo cache TTL.
+const CACHE_TTL_SECS: u64 = 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum MediaKind {
@@ -43,15 +53,24 @@ pub struct PluginDescriptor {
     pub name: String,
     #[serde(default)]
     pub version: Option<String>,
-    #[serde(default, rename = "lang")]
+    #[serde(default, rename = "lang", alias = "language")]
     pub language: Option<String>,
-    #[serde(default, rename = "tvTypes")]
+    #[serde(default, rename = "tvTypes", alias = "types")]
     pub types: Vec<MediaKind>,
     pub url: String,
     #[serde(default)]
     pub repository: String,
-    #[serde(default)]
+    /// Absolute path of the downloaded `.cs3`.
+    ///
+    /// MUST serialize as `installedPath`: `native-bridge.ts` and `App.tsx`
+    /// read that exact key, and a snake_case value silently hides every
+    /// installed plugin from the parallel search.
+    #[serde(default, rename = "installedPath", alias = "installed_path")]
     pub installed_path: Option<String>,
+    /// repo.json URL this plugin came from, so removing a repository can
+    /// delete exactly the files it brought in.
+    #[serde(default, rename = "repoUrl", alias = "repo_url")]
+    pub repo_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,6 +94,17 @@ impl RepoManagerState {
     fn manifest_path(&self) -> PathBuf {
         self.plugins_dir.join("installed.json")
     }
+
+    fn cache_path(&self) -> PathBuf {
+        self.plugins_dir.join("repos-cache.json")
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Filesystem-safe file stem for a plugin name: keeps the mapping
@@ -97,6 +127,41 @@ fn write_manifest(path: &Path, map: &HashMap<String, PluginDescriptor>) -> Resul
     list.sort_by(|a, b| a.name.cmp(&b.name));
     let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| format!("error writing {}: {e}", path.display()))
+}
+
+/* ------------------------------------------------------------------ */
+/* Resolved-repository cache (1 hour)                                   */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CacheEntry {
+    at: u64,
+    plugins: Vec<PluginDescriptor>,
+}
+
+fn read_cache(path: &Path, repo_url: &str) -> Option<Vec<PluginDescriptor>> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let all: HashMap<String, CacheEntry> = serde_json::from_str(&raw).ok()?;
+    let hit = all.get(repo_url)?;
+    if now_secs().saturating_sub(hit.at) < CACHE_TTL_SECS {
+        Some(hit.plugins.clone())
+    } else {
+        None
+    }
+}
+
+fn write_cache(path: &Path, repo_url: &str, plugins: &[PluginDescriptor]) {
+    let mut all: HashMap<String, CacheEntry> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    all.insert(
+        repo_url.to_string(),
+        CacheEntry { at: now_secs(), plugins: plugins.to_vec() },
+    );
+    if let Ok(json) = serde_json::to_string(&all) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 fn plugin_matches(plugin: &PluginDescriptor, languages: &[String], types: &[MediaKind]) -> bool {
@@ -154,11 +219,34 @@ async fn resolve_repo(
         for mut plugin in plugins {
             if plugin_matches(&plugin, languages, types) {
                 plugin.repository = list_url.clone();
+                plugin.repo_url = Some(repo_url.to_string());
                 out.push(plugin);
             }
         }
     }
     Ok(out)
+}
+
+/// Cached wrapper around `resolve_repo`. A repository manifest barely changes,
+/// so re-enabling a repo or restarting the app no longer refetches every
+/// plugins.json: the on-disk cache answers for an hour.
+async fn resolve_repo_cached(
+    client: &reqwest::Client,
+    cache_path: &Path,
+    repo_url: &str,
+    languages: &[String],
+    types: &[MediaKind],
+    force: bool,
+) -> Result<Vec<PluginDescriptor>, String> {
+    if !force {
+        if let Some(hit) = read_cache(cache_path, repo_url) {
+            tracing::debug!("repo cache hit for {repo_url} ({} plugins)", hit.len());
+            return Ok(hit);
+        }
+    }
+    let fresh = resolve_repo(client, repo_url, languages, types).await?;
+    write_cache(cache_path, repo_url, &fresh);
+    Ok(fresh)
 }
 
 #[derive(Clone, Serialize)]
@@ -178,16 +266,17 @@ struct InstallProgress<'a> {
 /// (kept if its `tvTypes` is empty OR intersects the requested list).
 #[tauri::command]
 pub async fn repo_list_plugins(
+    state: State<'_, RepoManagerState>,
     repo_url: String,
     languages: Vec<String>,
     types: Vec<MediaKind>,
 ) -> Result<Vec<PluginDescriptor>, String> {
     let client = http_client()?;
-    resolve_repo(&client, &repo_url, &languages, &types).await
+    resolve_repo_cached(&client, &state.cache_path(), &repo_url, &languages, &types, false).await
 }
 
 /// Downloads one plugin's `.cs3` into `<app-data>/plugins/<name>.cs3` and
-/// returns the descriptor with `installed_path` set. Idempotent: re-running
+/// returns the descriptor with `installedPath` set. Idempotent: re-running
 /// with the same URL overwrites the file (picks up plugin updates). Also
 /// records the plugin in `installed.json` so it survives a restart.
 #[tauri::command]
@@ -235,12 +324,23 @@ pub async fn repo_install_all(
     repo_url: String,
     languages: Vec<String>,
     types: Vec<MediaKind>,
+    force: Option<bool>,
 ) -> Result<Vec<PluginDescriptor>, String> {
     let client = http_client()?;
-    let plugins = resolve_repo(&client, &repo_url, &languages, &types).await?;
+    let cache_path = state.cache_path();
+    let plugins = resolve_repo_cached(
+        &client,
+        &cache_path,
+        &repo_url,
+        &languages,
+        &types,
+        force.unwrap_or(false),
+    )
+    .await?;
     let total = plugins.len();
     let plugins_dir = state.plugins_dir.clone();
     let manifest_path = state.manifest_path();
+    let known = read_manifest(&manifest_path);
 
     let _ = app.emit(
         "plugin-install-progress",
@@ -251,18 +351,25 @@ pub async fn repo_install_all(
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut set = tokio::task::JoinSet::new();
     for plugin in plugins {
+        // Already on disk at the same version: skip the download entirely.
+        let dest = plugins_dir.join(format!("{}.cs3", safe_stem(&plugin.name)));
+        let up_to_date = known
+            .get(&plugin.name)
+            .map(|p| p.version == plugin.version && dest.exists())
+            .unwrap_or(false);
         let client = client.clone();
         let sem = sem.clone();
-        let dir = plugins_dir.clone();
         set.spawn(async move {
+            if up_to_date {
+                return (plugin, dest, Ok(()));
+            }
             let _permit = sem.acquire().await;
-            let dest = dir.join(format!("{}.cs3", safe_stem(&plugin.name)));
             let res = download_to(&client, &plugin.url, &dest).await;
             (plugin, dest, res)
         });
     }
 
-    let mut map = read_manifest(&manifest_path);
+    let mut map = known;
     let mut installed = Vec::new();
     let mut done = 0usize;
     while let Some(joined) = set.join_next().await {
@@ -327,16 +434,59 @@ pub async fn repo_installed_plugins(
 pub async fn repo_remove_plugin(
     state: State<'_, RepoManagerState>,
     name: String,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mp = state.manifest_path();
     let mut map = read_manifest(&mp);
-    if let Some(plugin) = map.remove(&name) {
-        if let Some(path) = plugin.installed_path {
-            std::fs::remove_file(&path).ok();
-        } else {
-            std::fs::remove_file(state.plugins_dir.join(format!("{}.cs3", safe_stem(&name)))).ok();
+    let Some(plugin) = map.remove(&name) else { return Ok(false) };
+    if let Some(path) = plugin.installed_path.as_ref() {
+        // Best-effort: a file already gone is not an error, the manifest entry
+        // disappearing is what matters.
+        let _ = std::fs::remove_file(path);
+    }
+    write_manifest(&mp, &map)?;
+    Ok(true)
+}
+
+/// Removes every plugin that came from one repository, deleting the `.cs3`
+/// files as well. Called when the user deletes a custom repository or turns a
+/// repository off, so disabling a repo actually frees the disk instead of
+/// leaving orphan archives behind forever.
+#[tauri::command]
+pub async fn repo_remove_repo(
+    state: State<'_, RepoManagerState>,
+    repo_url: String,
+) -> Result<usize, String> {
+    let mp = state.manifest_path();
+    let mut map = read_manifest(&mp);
+    let doomed: Vec<String> = map
+        .values()
+        .filter(|p| {
+            p.repo_url.as_deref() == Some(repo_url.as_str())
+                || p.repository.starts_with(repo_url.as_str())
+        })
+        .map(|p| p.name.clone())
+        .collect();
+
+    for name in &doomed {
+        if let Some(plugin) = map.remove(name) {
+            if let Some(path) = plugin.installed_path.as_ref() {
+                let _ = std::fs::remove_file(path);
+            }
         }
+    }
+    if !doomed.is_empty() {
         write_manifest(&mp, &map)?;
     }
-    Ok(())
+
+    // Drop the cached manifest too: re-enabling should refetch.
+    let cache_path = state.cache_path();
+    if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+        if let Ok(mut all) = serde_json::from_str::<HashMap<String, CacheEntry>>(&raw) {
+            all.remove(&repo_url);
+            if let Ok(json) = serde_json::to_string(&all) {
+                let _ = std::fs::write(&cache_path, json);
+            }
+        }
+    }
+    Ok(doomed.len())
 }
