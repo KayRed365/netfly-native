@@ -1,5 +1,5 @@
 name: Cross-repo cleanup
-# v2 - token GH_ADMIN_TOKEN elargi aux 3 depots avec Pull requests: Read and write
+# v3 - ferme les PR remplacees : netfly-pwa #76 (integree a #77), netfly-native #33 (sonde NetMirror)
 on:
   workflow_dispatch:
   pull_request:
@@ -15,7 +15,7 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - name: Close stale PRs and delete dead branches in sibling repos
+      - name: Close superseded PRs and delete dead branches
         env:
           TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
@@ -35,32 +35,16 @@ jobs:
           }
           O=KayRed365
 
-          echo "=== scope du token ==="
-          curl -s -o /dev/null -w 'GET user -> HTTP %{http_code}\n' \
-            -H "Authorization: Bearer $TOKEN" https://api.github.com/user
-
-          echo "=== netfly-pwa ==="
-          for pr in 70 40 14 3 1; do api PATCH repos/$O/netfly-pwa/pulls/$pr '{"state":"closed"}'; done
-
-          echo "=== Player-netfly ==="
-          for pr in 40 19 1; do api PATCH repos/$O/Player-netfly/pulls/$pr '{"state":"closed"}'; done
-
-          echo "=== Netfly-api_testt ==="
-          for pr in 20 7 1; do api PATCH repos/$O/Netfly-api_testt/pulls/$pr '{"state":"closed"}'; done
+          echo "=== PR remplacees ==="
+          api PATCH repos/$O/netfly-pwa/pulls/76 '{"state":"closed"}'
+          api PATCH repos/$O/netfly-native/pulls/33 '{"state":"closed"}'
 
           echo "=== branches mortes ==="
-          for b in chore/close-stale fix/wp-stickers-realtime-hardening fix/wp-styles-pills-rows feat/imdb-catalog-ui security/sprint-0 fix/wp-room-error-switch; do
-            api DELETE repos/$O/netfly-pwa/git/refs/heads/$b
-          done
-          for b in chore/close-stale fix/room-lock-selectors security/sprint-0; do
-            api DELETE repos/$O/Player-netfly/git/refs/heads/$b
-          done
-          for b in chore/close-stale feat/episode-sources security/sprint-0; do
-            api DELETE repos/$O/Netfly-api_testt/git/refs/heads/$b
-          done
+          api DELETE repos/$O/netfly-pwa/git/refs/heads/ci/fix-build-check
+          api DELETE repos/$O/netfly-native/git/refs/heads/feat/netmirror-probe
 
           echo "=== verification finale ==="
-          for r in netfly-pwa Player-netfly Netfly-api_testt; do
+          for r in netfly-pwa Player-netfly Netfly-api_testt netfly-native; do
             echo "-- $r PR encore ouvertes :"
             curl -s -H "Authorization: Bearer $TOKEN" \
               "https://api.github.com/repos/$O/$r/pulls?state=open" \
