@@ -37,6 +37,19 @@ export interface StreamedSearchHandlers {
   onPartial(event: { plugin?: string; results?: Array<Record<string, unknown>> }): void;
 }
 
+/** One `.cs3` download finished (or failed) during a background auto-install. */
+export interface InstallProgress {
+  repo: string;
+  name: string;
+  done: number;
+  total: number;
+  ok: boolean;
+  error?: string;
+}
+
+const DEFAULT_LANGS = ["fr", "en"];
+const DEFAULT_TYPES: MediaKind[] = ["Movie", "TvSeries", "Anime"];
+
 async function listenForSearch(handlers: StreamedSearchHandlers) {
   return listen<Record<string, unknown>>("cloudstream-search-result", (payload) => {
     const data = payload.payload?.data as
@@ -49,10 +62,29 @@ async function listenForSearch(handlers: StreamedSearchHandlers) {
 export const nativeBridge = {
   platform: () => invoke<string>("native_platform"),
   bridgeHealth: () => invoke<BridgeResponse>("jvm_bridge_health"),
-  listPlugins: (repoUrl: string, languages = ["fr", "en"], types: MediaKind[] = ["Movie", "TvSeries", "Anime"]) =>
+  listPlugins: (repoUrl: string, languages = DEFAULT_LANGS, types: MediaKind[] = DEFAULT_TYPES) =>
     invoke<PluginDescriptor[]>("repo_list_plugins", { repoUrl, languages, types }),
   installPlugin: (plugin: PluginDescriptor) =>
     invoke<PluginDescriptor>("repo_install_plugin", { plugin }),
+
+  /**
+   * Downloads every plugin of a repository in the background. Resolves with the
+   * plugins that landed on disk; per-plugin progress arrives through
+   * `onInstallProgress`. The user never clicks "Install".
+   */
+  installAll: (repoUrl: string, languages = DEFAULT_LANGS, types: MediaKind[] = DEFAULT_TYPES) =>
+    invoke<PluginDescriptor[]>("repo_install_all", { repoUrl, languages, types }),
+
+  /** Plugins already on disk (manifest-backed), usable with zero network. */
+  installedPlugins: () => invoke<PluginDescriptor[]>("repo_installed_plugins"),
+
+  /** Deletes a plugin's .cs3 and its manifest entry. */
+  removePlugin: (name: string) => invoke<void>("repo_remove_plugin", { name }),
+
+  /** Subscribes to background install progress. Returns an unlisten function. */
+  onInstallProgress: (cb: (p: InstallProgress) => void) =>
+    listen<InstallProgress>("plugin-install-progress", (e) => cb(e.payload)),
+
   invokePlugin: <T>(pluginPath: string, className: string, action: string, args: Record<string, unknown> = {}) =>
     invoke<BridgeResponse<T>>("jvm_invoke_plugin", { pluginPath, className, action, args }),
   addTorrent: (source: string) => invoke<TorrentLaunch>("torrent_add", { source }),
