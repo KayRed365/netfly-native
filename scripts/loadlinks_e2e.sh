@@ -8,7 +8,7 @@
 # then a summary. Exit code:
 #   0  at least one direct .m3u8/.mp4 was extracted
 #   2  the chain ran but nothing playable came back (network/geo, not code)
-#   1  the bridge itself failed (missing class, crash) -> code to fix
+#   1  the bridge itself failed (missing class/method, crash) -> code to fix
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,18 +19,27 @@ mkdir -p "$WORK"
 
 test -s "$JAR" || { echo "jvm-bridge.jar not built"; exit 1; }
 
-# name|cs3 url. Movix first (scraper + extractor family), TorraStream second.
+# JVM linkage errors = our mocks are incomplete, never a network problem.
+LINKAGE_RE='NoSuchMethodError|NoClassDefFoundError|ClassNotFoundException|AbstractMethodError|IncompatibleClassChangeError|NoSuchFieldError|UnsatisfiedLinkError'
+
 PLUGINS=(
   "Movix|https://github.com/blizzx4644/Movix-cloudstream/raw/refs/heads/main/MovixCloudstream.cs3"
 )
 
 call() {
-  # $1 request json, $2 tag -> prints first protocol line, stderr kept
   printf '%s\n' "$1" '{"action":"quit"}' \
     | timeout 240 java -jar "$JAR" 2>"$WORK/$2.stderr" | head -n1
 }
 
 jget() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); r=d.get('result') or {}; print(eval(sys.argv[2]))" "$1" "$2" 2>/dev/null; }
+
+linkage_in() {
+  # $1 = response json, $2 = stderr file. Prints the offending line if any.
+  local hit
+  hit="$(printf '%s' "$1" | grep -oE "($LINKAGE_RE)[^\"]{0,200}" | head -n1)"
+  [ -z "$hit" ] && hit="$(grep -oE "($LINKAGE_RE).{0,200}" "$2" 2>/dev/null | head -n1)"
+  printf '%s' "$hit"
+}
 
 OVERALL=2
 for entry in "${PLUGINS[@]}"; do
@@ -40,11 +49,9 @@ for entry in "${PLUGINS[@]}"; do
   echo "PLUGIN $NAME  query=\"$QUERY\""
   curl -fsSL --retry 3 --max-time 40 -o "$DEST" "$URL" || { echo "  download failed"; continue; }
 
-  # 1. search
   R1="$(call "{\"id\":\"s\",\"action\":\"search\",\"pluginPath\":\"$DEST\",\"query\":\"$QUERY\"}" "$NAME.search")"
   N="$(jget "$R1" "len(r.get('results') or [])")"
   echo "  [1] search(\"$QUERY\") -> ${N:-0} results"
-  # Pick the first result whose name contains the query and is not a spin-off.
   SHOW="$(python3 - "$R1" "$QUERY" <<'PY'
 import json,sys
 d=json.loads(sys.argv[1]); q=sys.argv[2].lower()
@@ -61,9 +68,10 @@ PY
   if [ -z "$SHOW" ]; then echo "  no show url, skipping"; continue; fi
   echo "      picked: $SHOW"
 
-  # 2. load
   R2="$(call "{\"id\":\"l\",\"action\":\"load\",\"pluginPath\":\"$DEST\",\"url\":\"$SHOW\"}" "$NAME.load")"
   echo "  [2] load() -> kind=$(jget "$R2" "r.get('kind')")  episodes=$(jget "$R2" "r.get('episodeCount')")  title=$(jget "$R2" "r.get('title')")"
+  LK="$(linkage_in "$R2" "$WORK/$NAME.load.stderr")"
+  [ -n "$LK" ] && { echo "      BRIDGE LINKAGE ERROR in load(): $LK"; OVERALL=1; continue; }
   MISS="$(jget "$R2" "r.get('missingClass')")"
   [ -n "$MISS" ] && [ "$MISS" != "None" ] && { echo "      MISSING CLASS: $MISS"; OVERALL=1; continue; }
   DATA="$(jget "$R2" "r.get('playableData') or ''")"
@@ -72,7 +80,6 @@ PY
   fi
   echo "      data: ${DATA:0:140}"
 
-  # 3. loadLinks  (data may contain quotes/json: pass it through python)
   REQ3="$(python3 -c 'import json,sys; print(json.dumps({"id":"ll","action":"loadLinks","pluginPath":sys.argv[1],"data":sys.argv[2]}))' "$DEST" "$DATA")"
   R3="$(call "$REQ3" "$NAME.links")"
   echo "  [3] loadLinks() extractor log:"
@@ -92,14 +99,19 @@ if r.get('error'): print(f"      error: {r.get('error')}")
 open('/tmp/ll_direct','w').write(str(len(direct)))
 open('/tmp/ll_missing','w').write('1' if r.get('missingClass') else '0')
 PY
+  LK3="$(linkage_in "$R3" "$WORK/$NAME.links.stderr")"
+  if [ -n "$LK3" ]; then
+    echo "      BRIDGE LINKAGE ERROR in loadLinks(): $LK3"
+    OVERALL=1
+  fi
   if [ "$(cat /tmp/ll_missing 2>/dev/null)" = "1" ]; then OVERALL=1; fi
-  if [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ]; then OVERALL=0; fi
+  if [ "$OVERALL" != "1" ] && [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ]; then OVERALL=0; fi
 done
 
 echo "======================================================"
 case $OVERALL in
   0) echo "LOADLINKS VERDICT: PASS (direct stream extracted)";;
-  1) echo "LOADLINKS VERDICT: BRIDGE ERROR (missing class / crash) - code fix required";;
+  1) echo "LOADLINKS VERDICT: BRIDGE ERROR (missing class/method / crash) - code fix required";;
   *) echo "LOADLINKS VERDICT: NO PLAYABLE STREAM (chain ran; host unreachable from runner)";;
 esac
 exit $OVERALL
