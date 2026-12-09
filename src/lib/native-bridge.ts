@@ -3,6 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 
 export type MediaKind = "Movie" | "TvSeries" | "Anime";
 
+/**
+ * Mirror of `repo::PluginDescriptor`. The Rust side renames every field to
+ * these exact camelCase names with serde; `installedPath` in particular is
+ * what `App.tsx` filters on before handing a plugin to the parallel search.
+ */
 export interface PluginDescriptor {
   name: string;
   version?: string;
@@ -11,6 +16,8 @@ export interface PluginDescriptor {
   url: string;
   repository: string;
   installedPath?: string;
+  /** repo.json URL this plugin came from (used to clean up on repo removal). */
+  repoUrl?: string;
 }
 
 export interface TorrentLaunch {
@@ -71,15 +78,31 @@ export const nativeBridge = {
    * Downloads every plugin of a repository in the background. Resolves with the
    * plugins that landed on disk; per-plugin progress arrives through
    * `onInstallProgress`. The user never clicks "Install".
+   *
+   * The repository manifest is cached on disk for one hour; pass `force` to
+   * bypass the cache when the user explicitly asks for a refresh. A plugin
+   * already on disk at the same version is skipped, so re-enabling a repo is
+   * near-instant and does not re-download anything.
    */
-  installAll: (repoUrl: string, languages = DEFAULT_LANGS, types: MediaKind[] = DEFAULT_TYPES) =>
-    invoke<PluginDescriptor[]>("repo_install_all", { repoUrl, languages, types }),
+  installAll: (
+    repoUrl: string,
+    languages = DEFAULT_LANGS,
+    types: MediaKind[] = DEFAULT_TYPES,
+    force = false
+  ) => invoke<PluginDescriptor[]>("repo_install_all", { repoUrl, languages, types, force }),
 
   /** Plugins already on disk (manifest-backed), usable with zero network. */
   installedPlugins: () => invoke<PluginDescriptor[]>("repo_installed_plugins"),
 
   /** Deletes a plugin's .cs3 and its manifest entry. */
-  removePlugin: (name: string) => invoke<void>("repo_remove_plugin", { name }),
+  removePlugin: (name: string) => invoke<boolean>("repo_remove_plugin", { name }),
+
+  /**
+   * Deletes every .cs3 that came from one repository. Used when the user turns
+   * a repository off or deletes a custom one, so the disk is actually freed
+   * instead of keeping orphan archives.
+   */
+  removeRepo: (repoUrl: string) => invoke<number>("repo_remove_repo", { repoUrl }),
 
   /** Subscribes to background install progress. Returns an unlisten function. */
   onInstallProgress: (cb: (p: InstallProgress) => void) =>
