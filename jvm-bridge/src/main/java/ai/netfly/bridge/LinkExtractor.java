@@ -7,9 +7,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -18,15 +20,22 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * suspend fun loadLinks(data, isCasting, subtitleCallback, callback): Boolean
  * where both callbacks are Kotlin Function1. A dynamic Proxy implementing
  * kotlin.jvm.functions.Function1 captures every object passed to invoke().
+ *
+ * <p>Every captured link is logged as {@code [extractor] <host> -> <url>} on
+ * stderr (stdout is reserved for the JSONL protocol). The distinct hosts are
+ * returned in {@code extractorsUsed}: that is the only way to tell from CI
+ * whether the extractors bundled in library-jvm actually ran, or whether the
+ * provider just handed back an embed page.
  */
 final class LinkExtractor {
     private LinkExtractor() {}
 
-    private static Object callbackProxy(ClassLoader loader, List<Object> sink) throws Exception {
+    private static Object callbackProxy(ClassLoader loader, List<Object> sink, String tag) throws Exception {
         Class<?> fn1 = Class.forName("kotlin.jvm.functions.Function1", true, loader);
         InvocationHandler handler = (proxy, method, args) -> {
             if ("invoke".equals(method.getName()) && args != null && args.length == 1 && args[0] != null) {
                 sink.add(args[0]);
+                logCapture(tag, args[0]);
                 return kotlin.Unit.INSTANCE;
             }
             return switch (method.getName()) {
@@ -39,6 +48,23 @@ final class LinkExtractor {
         return Proxy.newProxyInstance(loader, new Class<?>[]{fn1}, handler);
     }
 
+    /**
+     * One line per source, as it arrives. The emitting class is the extractor
+     * CloudStream routed to (UqloadExtractor, VoeExtractor, ...); `source` is
+     * the host label that extractor reports.
+     */
+    private static void logCapture(String tag, Object emitted) {
+        try {
+            String url = str(emitted, "getUrl");
+            String host = firstNonBlank(str(emitted, "getSource"), str(emitted, "getName"));
+            String impl = emitted.getClass().getSimpleName();
+            System.err.printf("[%s] %s (%s) -> %s%n", tag, host == null ? "?" : host, impl,
+                    url == null ? "?" : (url.length() > 160 ? url.substring(0, 160) + "..." : url));
+        } catch (Throwable ignored) {
+            // logging must never break extraction
+        }
+    }
+
     static Map<String, Object> loadLinks(String cs3Path, String entryClass, String providerName, String dataUrl) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("stage", "loadLinks");
@@ -48,12 +74,13 @@ final class LinkExtractor {
         MainAPI target = PluginExecutor.providerNamed(providerName);
         if (target == null) { out.put("ok", false); out.put("error", "no provider registered by load()"); return out; }
         out.put("provider", target.getName());
+        out.put("extractorCount", loaded.get("extractorCount"));
         List<Object> links = new CopyOnWriteArrayList<>();
         List<Object> subtitles = new CopyOnWriteArrayList<>();
         try {
             ClassLoader loader = target.getClass().getClassLoader();
-            Object subCallback = callbackProxy(loader, subtitles);
-            Object linkCallback = callbackProxy(loader, links);
+            Object subCallback = callbackProxy(loader, subtitles, "subtitle");
+            Object linkCallback = callbackProxy(loader, links, "extractor");
             Method m = SuspendCaller.find(target.getClass(), "loadLinks", 4);
             if (m == null) { out.put("ok", false); out.put("error", "provider has no loadLinks(data, isCasting, subCb, cb)"); return out; }
             long t0 = System.currentTimeMillis();
@@ -70,18 +97,33 @@ final class LinkExtractor {
                     break;
                 }
             }
-            out.put("sources", describeLinks(links));
-            out.put("sourceCount", links.size());
+            List<Map<String, Object>> partial = describeLinks(links);
+            out.put("sources", partial);
+            out.put("sourceCount", partial.size());
+            out.put("extractorsUsed", distinctHosts(partial));
             return out;
         }
         List<Map<String, Object>> sources = describeLinks(links);
+        List<String> hosts = distinctHosts(sources);
         out.put("sources", sources);
         out.put("sourceCount", sources.size());
+        out.put("extractorsUsed", hosts);
+        out.put("extractorsUsedCount", hosts.size());
         out.put("subtitles", describeSubtitles(subtitles));
         out.put("directCount", sources.stream().filter(s -> !"iframe".equals(s.get("type")) && !"unknown".equals(s.get("type"))).count());
         out.put("ok", !sources.isEmpty());
         if (sources.isEmpty()) out.put("error", "loadLinks() emitted no source");
         return out;
+    }
+
+    /** Distinct extractor hosts, in the order they first emitted. */
+    private static List<String> distinctHosts(List<Map<String, Object>> sources) {
+        Set<String> seen = new LinkedHashSet<>();
+        for (Map<String, Object> s : sources) {
+            Object h = s.get("host");
+            if (h != null && !String.valueOf(h).isBlank()) seen.add(String.valueOf(h));
+        }
+        return new ArrayList<>(seen);
     }
 
     private static List<Map<String, Object>> describeLinks(List<Object> links) {
@@ -92,6 +134,7 @@ final class LinkExtractor {
             String url = str(link, "getUrl");
             String name = str(link, "getName");
             row.put("host", firstNonBlank(str(link, "getSource"), name));
+            row.put("impl", link.getClass().getSimpleName());
             row.put("url", url);
             row.put("referer", str(link, "getReferer"));
             row.put("quality", num(link, "getQuality"));

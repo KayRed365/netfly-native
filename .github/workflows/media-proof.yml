@@ -1,0 +1,93 @@
+name: media-proof
+
+# Proofs requested on top of the JVM bridge build:
+#   - ffprobe finds audio tracks with language/codec/channels  (HARD GATE)
+#   - search -> load -> loadLinks on a real plugin, with the extractor of
+#     every emitted link logged                                (REPORTED)
+
+on:
+  pull_request:
+    paths:
+      - "jvm-bridge/**"
+      - "scripts/loadlinks_e2e.sh"
+      - "scripts/probe_audio_ci.sh"
+      - "src-tauri/src/player.rs"
+      - ".github/workflows/media-proof.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: media-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audio-probe:
+    name: ffprobe audio inventory (probe_audio_tracks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Probe a real HLS stream
+        shell: bash
+        run: bash scripts/probe_audio_ci.sh 2>&1 | tee audio-probe.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: audio-probe-log, path: audio-probe.log, retention-days: 7 }
+
+  loadlinks:
+    name: search -> load -> loadLinks (real plugin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21", cache: gradle }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.10.2" }
+      - name: Build bridge
+        run: bash scripts/build_jvm_bridge.sh > bridge-build.log 2>&1 || (tail -n 80 bridge-build.log; exit 1)
+      - name: End-to-end extraction
+        id: e2e
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/loadlinks_e2e.sh Vikings 2>&1 | tee loadlinks.log
+      - name: Fail on bridge error (missing class / crash)
+        shell: bash
+        run: |
+          if grep -q "LOADLINKS VERDICT: BRIDGE ERROR" loadlinks.log; then
+            echo "The bridge itself failed: see MISSING CLASS above"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: loadlinks-log, path: loadlinks.log, retention-days: 7 }
+
+  report:
+    name: Post proofs on the PR
+    needs: [audio-probe, loadlinks]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: logs }
+      - env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        shell: bash
+        run: |
+          {
+            echo "### Media proofs (${GITHUB_SHA::7})"
+            echo "audio-probe: ${{ needs.audio-probe.result }} | loadlinks: ${{ needs.loadlinks.result }}"
+            echo; echo '#### ffprobe / probe_audio_tracks'; echo '```'
+            cat logs/audio-probe-log/audio-probe.log 2>/dev/null | tail -c 4000
+            echo '```'; echo '#### search -> load -> loadLinks'; echo '```'
+            cat logs/loadlinks-log/loadlinks.log 2>/dev/null | tail -c 8000
+            echo '```'
+          } > body.md
+          gh pr comment "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --body-file body.md || true
