@@ -151,7 +151,8 @@ jobs:
       - name: Vérifie KVM
         run: |
           echo "KVM : $(ls /dev/kvm 2>/dev/null || echo ABSENT)"
-          ls /dev/kvm
+          ls -l /dev/kvm || true
+          groups || true
       - name: E2E sur l'émulateur
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -160,7 +161,10 @@ jobs:
           api-level: 34
           arch: x86_64
           target: google_apis
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -camera-front none -camera-back none
+          # ubuntu-26.04 : l'auto-détection du helper désactive l'accélération
+          # -> l'émulateur x86_64 meurt (« -accel off is not supported »).
+          disable-linux-hw-accel: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
           disable-animations: true
           script: |
             set -o pipefail

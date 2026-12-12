@@ -104,6 +104,11 @@ jobs:
           CRASH="${TEMP//\\//}/netfly-crash.log"
           [ -f "$CRASH" ] && cp "$CRASH" out/netfly-crash.log || true
           [ -f driver.log ] && cp driver.log out/
+          # Diagnostic CDP : où l'EXE a-t-il (ou pas) créé DevToolsActivePort ?
+          find src-tauri/target/release -maxdepth 2 -name 'DevToolsActivePort' -print 2>/dev/null || true
+          for d in src-tauri/target/release/*.WebView2; do
+            [ -d "$d" ] && { echo "== $d =="; ls -la "$d" | head -15; cat "$d/DevToolsActivePort" 2>/dev/null || true; }
+          done
           ls -la out
 
       - name: Upload artefacts (app.log, driver.log)

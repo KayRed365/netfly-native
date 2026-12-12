@@ -31,6 +31,30 @@ use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::Mutex as AsyncMutex;
 
+/// Ouvre l'inspecteur WebView (DevTools) de la fenêtre principale.
+/// Exposé à la PWA distante : la PWA branche F12 dessus (native-bootstrap.ts).
+/// Sans la feature Cargo `devtools`, `open_devtools` n'existe pas en release.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn open_devtools_impl(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        window.open_devtools();
+        log::info!("devtools ouvertes pour la fenêtre main");
+        Ok(())
+    } else {
+        Err("fenêtre principale introuvable".into())
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn open_devtools_impl(_app: &tauri::AppHandle) -> Result<(), String> {
+    Err("les DevTools ne sont pas disponibles sur Android : utilise l'application Windows (F12)".into())
+}
+
+#[tauri::command]
+fn devtools_open(app: tauri::AppHandle) -> Result<(), String> {
+    open_devtools_impl(&app)
+}
+
 pub struct AppState {
     pub torrents: Arc<AsyncMutex<Option<torrent::TorrentEngine>>>,
     pub jvm: Arc<AsyncMutex<jvm_bridge::JvmBridge>>,
@@ -66,20 +90,75 @@ fn install_crash_log() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    install_crash_log();
+    // tauri-driver 2.x (Windows) : msedgedriver lance l'EXE avec des arguments
+    // à la Chromium (`--remote-debugging-port=... --user-data-dir=...`) que
+    // Tauri n'interprète pas (set_allows_automation est un no-op sur WebView2).
+    // Sous TAURI_WEBVIEW_AUTOMATION=true, on transpose ces arguments vers les
+    // variables d'environnement du loader WebView2 : le CDP démarre et le
+    // fichier DevToolsActivePort apparaît là où msedgedriver l'attend.
+    // Sans cela, la session WebDriver meurt après 60 s
+    // (« DevToolsActivePort file doesn't exist »).
+    #[cfg(target_os = "windows")]
+    if std::env::var("TAURI_WEBVIEW_AUTOMATION").as_deref() == Ok("true") {
+        let extra: Vec<String> = std::env::args().skip(1).collect();
+        if !extra.is_empty() {
+            let mut user_data_dir: Option<String> = None;
+            let mut browser_args: Vec<&str> = Vec::new();
+            for a in &extra {
+                if let Some(v) = a.strip_prefix("--user-data-dir=") {
+                    user_data_dir = Some(v.to_string());
+                } else {
+                    browser_args.push(a);
+                }
+            }
+            if let Some(dir) = user_data_dir {
+                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir);
+            }
+            if !browser_args.is_empty() {
+                std::env::set_var(
+                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                    browser_args.join(" "),
+                );
+            }
+            eprintln!(
+                "[netfly] automation WebView2 activée : {} argument(s) transposé(s)",
+                extra.len()
+            );
+        }
+    }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()),
-        )
-        .init();
+    install_crash_log();
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_dialog::init());
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            // CHANTIER 1 : logs visibles dans l'EXE/APK (fichier + console).
+            tauri_plugin_log::Builder::new()
+                .targets([
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
+                        file_name: Some("app.log".into()),
+                    })
+                    .filter(|metadata| metadata.level() <= log::Level::Info),
+                ])
+                .level(if cfg!(debug_assertions) {
+                    log::LevelFilter::Debug
+                } else {
+                    log::LevelFilter::Info
+                })
+                // Dépendances trop bavardes : sans ça, app.log est noyé par librqbit.
+                .level_for("librqbit", log::LevelFilter::Warn)
+                .level_for("rqbit", log::LevelFilter::Warn)
+                .level_for("hyper", log::LevelFilter::Warn)
+                .level_for("rustls", log::LevelFilter::Warn)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+                .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
+                .build(),
+        );
 
     #[cfg(target_os = "android")]
     {
@@ -99,7 +178,7 @@ pub fn run() {
                     app.handle()
                         .plugin(tauri_plugin_updater::Builder::new().build())?;
                 } else {
-                    tracing::warn!("updater not configured (no signing key at build time): auto-update disabled");
+                    log::warn!("updater non configuré (pas de clé de signature au build) : mise à jour auto désactivée");
                 }
             }
 
@@ -119,6 +198,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             native_platform,
             native_version,
+            devtools_open,
             ota::native_check_update,
             ota::native_install_update,
             repo::repo_list_plugins,
