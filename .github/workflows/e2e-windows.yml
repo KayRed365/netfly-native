@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 75
     env:
       RUST_BACKTRACE: "1"
-      NETFLY_EXE: src-tauri/target/debug/netfly-native.exe
+      NETFLY_EXE: src-tauri/target/release/netfly-native.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -46,9 +46,12 @@ jobs:
           python scripts/make_icon.py
           npx tauri icon app-icon.png
 
-      - name: Cargo build (debug, custom-protocol)
+      # build RELEASE : le CRT debug (vcruntime140d.dll) n'est pas présent
+      # system-wide sur les runners GH et l'EXE debug meurt au chargement
+      # (session WebDriver jamais créée, DevToolsActivePort absent).
+      - name: Cargo build (release, custom-protocol)
         shell: bash
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
 
       - name: Install tauri-driver
         shell: bash
@@ -70,6 +73,19 @@ jobs:
             sleep 2
           done
           curl -s http://127.0.0.1:4444/status || { echo "::error::tauri-driver injoignable"; cat driver.log || true; exit 1; }
+
+      - name: "Diagnostic : l'EXE démarre-t-il ?"
+        shell: pwsh
+        run: |
+          $exe = "src-tauri/target/release/netfly-native.exe"
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) {
+            Write-Host "::error::EXE exited immediately (code $($p.ExitCode))"
+            exit 1
+          }
+          Write-Host "EXE alive (PID $($p.Id))"
+          Stop-Process -Id $p.Id -Force
 
       - name: Run E2E test
         shell: bash
