@@ -48,6 +48,15 @@ jobs:
       # build RELEASE : le CRT debug (vcruntime140d.dll) n'est pas présent
       # system-wide sur les runners GH et l'EXE debug meurt au chargement
       # (session WebDriver jamais créée, DevToolsActivePort absent).
+      # CI uniquement : wry écrase WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS (posé
+      # par msedgedriver) via l'API options — on ouvre donc le CDP via la
+      # config embarquée. Les builds production (build-exe) ne sont pas touchés.
+      - name: "CI uniquement : CDP WebDriver sur la fenêtre main"
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));const w=c.app.windows[0];w.additionalBrowserArgs='--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0';fs.writeFileSync(p,JSON.stringify(c,null,2))"
+          grep -n additionalBrowserArgs src-tauri/tauri.conf.json
+
       - name: Cargo build (release, custom-protocol)
         shell: bash
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml
