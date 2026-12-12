@@ -160,6 +160,9 @@ jobs:
           ls -l /dev/kvm
       - name: E2E sur l'émulateur
         id: e2e1
+        # Une instabilité émulateur ne doit pas rouger le job : la reprise
+        # ci-dessous rejoue sur un émulateur NEUF et fait foi.
+        continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -177,7 +180,7 @@ jobs:
       # Les émulateurs GH meurent parfois en cours de session (process disparu,
       # device offline) : nouvelle tentative sur un émulateur NEUF.
       - name: E2E sur l'émulateur (reprise après instabilité)
-        if: failure() && steps.e2e1.outcome == 'failure'
+        if: steps.e2e1.outcome == 'failure'
         id: e2e2
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
