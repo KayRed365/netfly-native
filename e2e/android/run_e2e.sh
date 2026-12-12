@@ -4,6 +4,7 @@
 # tout le flux (blocs for/if compris) vit donc ici, le workflow n'appelle que
 # `bash e2e/android/run_e2e.sh`.
 set -o pipefail
+rm -rf out e2e/android/out
 mkdir -p e2e/android/out out
 echo "== device =="; adb devices -l
 

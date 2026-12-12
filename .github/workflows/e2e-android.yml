@@ -134,7 +134,7 @@ jobs:
     name: "E2E APK : lancement + ToS + pas de crash (Appium)"
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -159,6 +159,8 @@ jobs:
           sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
       - name: E2E sur l'émulateur
+        id: e2e1
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
@@ -168,6 +170,23 @@ jobs:
           target: google_apis
           # ubuntu-26.04 : l'auto-détection du helper désactive l'accélération
           # -> l'émulateur x86_64 meurt (« -accel off is not supported »).
+          disable-linux-hw-accel: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
+          disable-animations: true
+          script: bash e2e/android/run_e2e.sh
+      # Les émulateurs GH meurent parfois en cours de session (process disparu,
+      # device offline) : nouvelle tentative sur un émulateur NEUF.
+      - name: E2E sur l'émulateur (reprise après instabilité)
+        if: failure() && steps.e2e1.outcome == 'failure'
+        id: e2e2
+        timeout-minutes: 25
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
           disable-linux-hw-accel: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
           disable-animations: true
