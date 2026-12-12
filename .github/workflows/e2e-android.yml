@@ -173,7 +173,7 @@ jobs:
           disable-linux-hw-accel: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
           disable-animations: true
-          script: bash e2e/android/run_e2e.sh
+          script: bash e2e/android/run_e2e.sh a1
       # Les émulateurs GH meurent parfois en cours de session (process disparu,
       # device offline) : nouvelle tentative sur un émulateur NEUF.
       - name: E2E sur l'émulateur (reprise après instabilité)
@@ -190,7 +190,7 @@ jobs:
           disable-linux-hw-accel: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
           disable-animations: true
-          script: bash e2e/android/run_e2e.sh
+          script: bash e2e/android/run_e2e.sh a2
       - name: Upload artefacts (app.log, logcat, captures)
         if: always()
         uses: actions/upload-artifact@v4
