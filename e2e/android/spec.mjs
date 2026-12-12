@@ -47,6 +47,9 @@ const run = async () => {
       'appium:appActivity': '.MainActivity',
       'appium:appWaitForLaunch': true,
       'appium:newCommandTimeout': 600,
+      // Empêche Appium de force-stopper l'application au teardown : la preuve
+      // « pas de crash » (pidof après le test) vérifie que l'app est vivante.
+      'appium:dontStopAppOnReset': true,
       'appium:adbExecTimeout': 60000,
       'appium:uiautomator2ServerLaunchTimeout': 60000,
       'appium:uiautomator2ServerInstallTimeout': 120000,
