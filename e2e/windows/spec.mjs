@@ -43,16 +43,24 @@ async function textOf(el) {
   return (await el.getText()).trim();
 }
 
-/** Cherche un élément par sélecteur préféré, avec repli texte. */
+/** Cherche un élément par sélecteur préféré, avec repli texte.
+ *
+ * Le repli XPath est parenthésé puis indexé : `//x[1]` renvoie le premier
+ * x sous CHAQUE parent (plusieurs nœuds), `(/…)[1]` un seul nœud global —
+ * WebdriverIO (strict mode) exige l'unicité. strict:false en ceinture.
+ */
 async function findByTextOrSelector(browser, selector, containsText, timeout = 30_000) {
   const bySel = await browser.$(selector);
   try {
-    await bySel.waitForDisplayed({ timeout: 3_000 });
+    await bySel.waitForDisplayed({ timeout: Math.max(timeout, 20_000) });
     return bySel;
   } catch {
-    /* sélecteur absent : repli XPath texte */
+    /* sélecteur absent : repli XPath texte (nœud feuille, global [1]) */
   }
-  const byText = await browser.$(`//*[contains(normalize-space(.), "${containsText}")][1]`);
+  const byText = await browser.$(
+    `(//*[contains(normalize-space(text()), "${containsText}")])[1]`,
+    { strict: false },
+  );
   await byText.waitForDisplayed({ timeout });
   return byText;
 }
@@ -76,11 +84,20 @@ const run = async () => {
     // 1. Écran ToS : le WebView a chargé la PWA Railway.
     const tos = await findByTextOrSelector(browser, '[data-testid="tos-checkbox"]', 'Bienvenue sur Netfly', 60_000);
     await tos.waitForDisplayed({ timeout: 60_000 });
-    const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
 
-    // 2. Acceptation (coche + bouton).
-    await tos.click();
-    await (await accept.waitForDisplayed({ timeout: 10_000 })).click();
+    // 2. Acceptation (coche + bouton). Le testid est prioritaire ; à défaut,
+    //    la première checkbox visible de la page ToS est cochée explicitement.
+    try {
+      await tos.waitForDisplayed({ timeout: 10_000 });
+      await tos.click();
+    } catch {
+      const cb = await browser.$('input[type="checkbox"]');
+      await cb.waitForDisplayed({ timeout: 15_000 });
+      await cb.click();
+    }
+    const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
+    await accept.waitForEnabled({ timeout: 15_000 });
+    await accept.click();
     console.log('[e2e-windows] ToS accepté');
 
     // 3. Session pré-semmée : jeton + miroir local, puis rechargement.

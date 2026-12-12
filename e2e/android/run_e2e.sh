@@ -7,10 +7,11 @@ set -o pipefail
 mkdir -p e2e/android/out out
 echo "== device =="; adb devices -l
 
-# Appium 2.x : la série 4.x refuse le driver npm (« missing a `appium` field »).
+# Appium 2.x : les drivers 10.x exigent le serveur ^4 ; 4.2.9 est la dernière
+# version compatible avec un serveur 2.x (^2.4.1 || ^3.0.0-beta.0).
 npm install --no-save --no-audit --no-fund appium@2 webdriverio
-npx appium driver install uiautomator2 \
-  || npx appium driver install --source npm appium-uiautomator2-driver
+npx appium driver install --source npm appium-uiautomator2-driver@4.2.9
+npx appium driver list --installed
 npx appium --relaxed-security > out/appium.log 2>&1 &
 APPIUM_PID=$!
 for i in $(seq 1 60); do
