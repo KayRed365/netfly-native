@@ -36,9 +36,11 @@ export async function extractSupabaseConfig() {
       continue;
     }
     supabaseUrl ||= js.match(/https:\/\/[a-z0-9-]+\.supabase\.co/)?.[0] || null;
-    // Clé publique Supabase : JWT (eyJ...) passé en second argument de createClient.
-    const jwt = js.match(/["'](eyJhbGciOi[A-Za-z0-9_-]{80,}?\.[A-Za-z0-9_-]{20,}?\.[A-Za-z0-9_-]{20,}?)["']/);
-    if (jwt && !anonKey) anonKey = jwt[1];
+    // Clé publique Supabase : ancien format JWT (eyJ...) ou nouveau format
+    // « sb_publishable_... » (migration Supabase 2025) — les deux passent en
+    // second argument de createClient.
+    const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\.[A-Za-z0-9_-]{20,}?\.[A-Za-z0-9_-]{20,}?)["']/);
+    if (key && !anonKey) anonKey = key[1];
     if (supabaseUrl && anonKey) break;
   }
   if (!supabaseUrl || !anonKey) throw new Error(`config Supabase introuvable dans le bundle (url=${supabaseUrl}, key=${anonKey ? 'ok' : 'absente'})`);
