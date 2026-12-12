@@ -72,6 +72,23 @@ jobs:
           set -o pipefail
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 10 | tee -a "$LOG"
+      - name: Gradle patch — JitPack (library-android)
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 - <<'PY'
+          import sys
+          p = 'src-tauri/gen/android/build.gradle.kts'
+          s = open(p, encoding='utf-8').read()
+          if 'jitpack.io' not in s:
+              s2 = s.replace('mavenCentral()', 'mavenCentral()\n        maven(url = "https://jitpack.io")', 1)
+              if s2 == s:
+                  print('!! ancre mavenCentral() introuvable pour JitPack')
+                  sys.exit(1)
+              s = s2
+          open(p, 'w', encoding='utf-8').write(s)
+          print('jitpack patch OK')
+          PY
       - name: Gradle warm-up (best effort)
         continue-on-error: true
         shell: bash

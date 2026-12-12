@@ -123,13 +123,23 @@ object Cs3Host {
     // retient donc les providers enregistrés par SON dex.
     // ------------------------------------------------------------------
 
-    private fun pluginProviders(session: Session): List<Any> = try {
-        com.lagradost.cloudstream3.APIHolder.getAllProviders()
-            .filter { it.javaClass.classLoader === session.loader }
+    // Réflexion PURE : aucune classe de la librairie n'est référencée à la
+    // compilation (ses métadonnées Kotlin 2.4 seraient illisibles par notre
+    // compilateur 2.2.10). Le module tauri-android reste inchangé.
+    private fun allProviders(): List<Any> = try {
+        val holder = Class.forName("com.lagradost.cloudstream3.APIHolder", true, appClassLoader())
+        val instance = holder.getDeclaredField("INSTANCE").get(null)
+        @Suppress("UNCHECKED_CAST")
+        (instance.javaClass.getMethod("getAllProviders").invoke(instance) as? List<Any>) ?: emptyList()
     } catch (t: Throwable) {
         Log.w(TAG, "APIHolder.getAllProviders indisponible : ${t.message}")
         emptyList()
     }
+
+    private fun appClassLoader(): ClassLoader = this::class.java.classLoader ?: ClassLoader.getSystemClassLoader()
+
+    private fun pluginProviders(session: Session): List<Any> =
+        allProviders().filter { it.javaClass.classLoader === session.loader }
 
     private fun providerNamed(session: Session, providerName: String?): Any? {
         val candidates = pluginProviders(session)

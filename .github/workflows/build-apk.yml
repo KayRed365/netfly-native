@@ -104,14 +104,14 @@ jobs:
           echo "=== STEP: android init ===" >> "$LOG"
           rm -rf src-tauri/gen/android
           npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
-      - name: Gradle patch — JitPack (library-android) + Kotlin 2.4 (métadonnées de la lib)
+      - name: Gradle patch — JitPack (library-android)
         shell: bash
         run: |
           set -o pipefail
           {
-            echo "=== STEP: gradle patch (jitpack + kotlin 2.4) ==="
+            echo "=== STEP: gradle patch (jitpack) ==="
             python3 - <<'PY'
-          import re, sys
+          import sys
           p = 'src-tauri/gen/android/build.gradle.kts'
           s = open(p, encoding='utf-8').read()
           if 'jitpack.io' not in s:
@@ -120,12 +120,8 @@ jobs:
                   print('!! ancre mavenCentral() introuvable pour JitPack')
                   sys.exit(1)
               s = s2
-          # Les métadonnées Kotlin de library-android (2.4.0) exigent un
-          # compilateur >= 2.4 ; le template tauri embarque 2.2.x.
-          s, n = re.subn(r'(kotlin-gradle-plugin:)\d+\.\d+\.\d+', r'\g<1>2.4.0', s)
-          print('kotlin-gradle-plugin bumps:', n)
           open(p, 'w', encoding='utf-8').write(s)
-          print('jitpack + kotlin patch OK')
+          print('jitpack patch OK')
           PY
           } 2>&1 | tee -a "$LOG"
       - name: Warm Gradle dependency cache (best effort, never fails the job)
