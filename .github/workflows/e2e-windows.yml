@@ -103,6 +103,7 @@ jobs:
           CRASH="${TEMP//\\//}/netfly-crash.log"
           [ -f "$CRASH" ] && cp "$CRASH" out/netfly-crash.log || true
           [ -f driver.log ] && cp driver.log out/
+          [ -f "${TEMP//\\//}/netfly-e2e-start.txt" ] && cp "${TEMP//\\//}/netfly-e2e-start.txt" out/ || echo "(pas de trace de démarrage E2E)"
           # Diagnostic CDP : où l'EXE a-t-il (ou pas) créé DevToolsActivePort ?
           find src-tauri/target/release -maxdepth 2 -name 'DevToolsActivePort' -print 2>/dev/null || true
           for d in src-tauri/target/release/*.WebView2; do

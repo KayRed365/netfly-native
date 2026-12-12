@@ -152,6 +152,12 @@ jobs:
           echo "KVM : $(ls /dev/kvm 2>/dev/null || echo ABSENT)"
           ls -l /dev/kvm || true
           groups || true
+      # ubuntu-26.04 : le runner n'est PAS dans le groupe kvm, l'émulateur
+      # meurt sur « This user doesn't have permissions to use KVM ».
+      - name: KVM permissions
+        run: |
+          sudo chmod 666 /dev/kvm
+          ls -l /dev/kvm
       - name: E2E sur l'émulateur
         uses: reactivecircus/android-emulator-runner@v2
         env:

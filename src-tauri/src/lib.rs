@@ -93,36 +93,43 @@ pub fn run() {
     // tauri-driver 2.x (Windows) : msedgedriver lance l'EXE avec des arguments
     // à la Chromium (`--remote-debugging-port=... --user-data-dir=...`) que
     // Tauri n'interprète pas (set_allows_automation est un no-op sur WebView2).
-    // Sous TAURI_WEBVIEW_AUTOMATION=true, on transpose ces arguments vers les
-    // variables d'environnement du loader WebView2 : le CDP démarre et le
-    // fichier DevToolsActivePort apparaît là où msedgedriver l'attend.
-    // Sans cela, la session WebDriver meurt après 60 s
-    // (« DevToolsActivePort file doesn't exist »).
+    // Sous TAURI_WEBVIEW_AUTOMATION=true, on transpose UNIQUEMENT les arguments
+    // utiles au CDP vers les variables d'environnement du loader WebView2
+    // (liste blanche : ne jamais transposer `--version` etc. qui feraient sortir
+    // le navigateur immédiatement). Sans cela, la session WebDriver meurt
+    // après 60 s (« DevToolsActivePort file doesn't exist »).
     #[cfg(target_os = "windows")]
     if std::env::var("TAURI_WEBVIEW_AUTOMATION").as_deref() == Ok("true") {
         let extra: Vec<String> = std::env::args().skip(1).collect();
-        if !extra.is_empty() {
-            let mut user_data_dir: Option<String> = None;
-            let mut browser_args: Vec<&str> = Vec::new();
-            for a in &extra {
-                if let Some(v) = a.strip_prefix("--user-data-dir=") {
-                    user_data_dir = Some(v.to_string());
-                } else {
-                    browser_args.push(a);
-                }
+        let mut user_data_dir: Option<String> = None;
+        let mut rdp: Option<String> = None;
+        for a in &extra {
+            if let Some(v) = a.strip_prefix("--user-data-dir=") {
+                user_data_dir = Some(v.to_string());
+            } else if let Some(v) = a.strip_prefix("--remote-debugging-port=") {
+                rdp = Some(format!("--remote-debugging-port={v}"));
             }
-            if let Some(dir) = user_data_dir {
-                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir);
-            }
-            if !browser_args.is_empty() {
-                std::env::set_var(
-                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                    browser_args.join(" "),
-                );
-            }
-            eprintln!(
-                "[netfly] automation WebView2 activée : {} argument(s) transposé(s)",
-                extra.len()
+        }
+        if let Some(dir) = user_data_dir {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir);
+        }
+        if let Some(args) = rdp {
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
+        }
+        // Trace de démarrage E2E : preuve que main() s'exécute et avec quels
+        // arguments/env quand l'EXE est lancé par msedgedriver.
+        let trace = format!(
+            "args={:?}\ntauri_webview_automation={:?}\nwebview2_user_data_folder={:?}\nwebview2_additional_browser_arguments={:?}\ncwd={:?}\n",
+            extra,
+            std::env::var("TAURI_WEBVIEW_AUTOMATION"),
+            std::env::var("WEBVIEW2_USER_DATA_FOLDER"),
+            std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"),
+            std::env::current_dir(),
+        );
+        if let Ok(temp) = std::env::var("TEMP") {
+            let _ = std::fs::write(
+                std::path::Path::new(&temp).join("netfly-e2e-start.txt"),
+                &trace,
             );
         }
     }
