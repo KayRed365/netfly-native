@@ -115,13 +115,12 @@ jobs:
           p = 'src-tauri/gen/android/build.gradle.kts'
           s = open(p, encoding='utf-8').read()
           if 'jitpack.io' not in s:
-              s2 = s.replace('mavenCentral()', 'mavenCentral()\n        maven(url = "https://jitpack.io")', 1)
-              if s2 == s:
-                  print('!! ancre mavenCentral() introuvable pour JitPack')
-                  sys.exit(1)
-              s = s2
+              # Bloc allprojects SUPPLEMENTAIRE en fin de fichier : les blocs
+              # allprojects se fusionnent, donc pas besoin d'ancrer sur le
+              # premier mavenCentral() (qui est dans buildscript !).
+              s += '\nallprojects {\n    repositories {\n        maven(url = "https://jitpack.io")\n    }\n}\n'
           open(p, 'w', encoding='utf-8').write(s)
-          print('jitpack patch OK')
+          print('jitpack patch OK (allprojects append)')
           PY
           } 2>&1 | tee -a "$LOG"
       - name: Warm Gradle dependency cache (best effort, never fails the job)

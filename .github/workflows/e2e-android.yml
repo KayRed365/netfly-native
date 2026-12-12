@@ -81,13 +81,9 @@ jobs:
           p = 'src-tauri/gen/android/build.gradle.kts'
           s = open(p, encoding='utf-8').read()
           if 'jitpack.io' not in s:
-              s2 = s.replace('mavenCentral()', 'mavenCentral()\n        maven(url = "https://jitpack.io")', 1)
-              if s2 == s:
-                  print('!! ancre mavenCentral() introuvable pour JitPack')
-                  sys.exit(1)
-              s = s2
+              s += '\nallprojects {\n    repositories {\n        maven(url = "https://jitpack.io")\n    }\n}\n'
           open(p, 'w', encoding='utf-8').write(s)
-          print('jitpack patch OK')
+          print('jitpack patch OK (allprojects append)')
           PY
       - name: Gradle warm-up (best effort)
         continue-on-error: true
