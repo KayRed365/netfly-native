@@ -41,6 +41,7 @@ public final class NetflyBridge {
                 case "searchMany" -> handleSearchMany(req);
                 case "load" -> handleLoad(req);
                 case "loadLinks" -> handleLoadLinks(req);
+                case "extractUrl" -> handleExtractUrl(req);
                 case "invoke" -> handleInvoke(req);
                 case "quit" -> { ALIVE.set(false); yield ok(id, null); }
                 default -> error(id, "UNKNOWN_ACTION", "Unknown action: " + action, null);
@@ -112,6 +113,14 @@ public final class NetflyBridge {
         if (entryClass == null || entryClass.isBlank()) entryClass = PluginLoader.manifestClass(pluginPath);
         if (entryClass == null || entryClass.isBlank()) return error(id, "INVALID_PLUGIN", "manifest.json has no pluginClassName", null);
         return ok(id, GSON.toJsonTree(LinkExtractor.loadLinks(pluginPath, entryClass, provider, data)));
+    }
+
+    private static JsonObject handleExtractUrl(JsonObject req) {
+        String url = req.has("url") ? req.get("url").getAsString() : null;
+        String referer = req.has("referer") && !req.get("referer").isJsonNull() ? req.get("referer").getAsString() : null;
+        String id = opt(req, "id");
+        if (url == null || url.isBlank()) return error(id, "MISSING_PARAMS", "extractUrl requires url", null);
+        return ok(id, GSON.toJsonTree(LinkExtractor.extractUrl(url, referer)));
     }
 
     private static JsonObject handleInvoke(JsonObject req) {

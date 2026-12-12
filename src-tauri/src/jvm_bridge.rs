@@ -35,17 +35,83 @@ impl JvmBridge {
     async fn send_streamed(&mut self,request:Value,app:&AppHandle)->Result<BridgeResponse,String>{self.write_request(&request).await?;loop{let message=self.read_message().await?;if let Some(event)=message.get("event").and_then(Value::as_str){let _=app.emit("cloudstream-search-result",message.clone());log::debug!("événement de recherche CloudStream diffusé : {event}");continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
 }
 
-#[tauri::command] pub async fn jvm_bridge_health(state:State<'_,AppState>)->Result<BridgeResponse,String>{if cfg!(target_os="android"){return Err("pont JVM indisponible sur Android : les plugins .cs3 (CloudStream) ne s'exécutent que dans l'application Windows. La recherche continue via les sources natives directes.".into());}state.jvm.lock().await.send(serde_json::json!({"id":"health","action":"health"})).await}
-#[tauri::command] pub async fn jvm_invoke_plugin(state:State<'_,AppState>,plugin_path:String,class_name:String,action:String,args:Value)->Result<BridgeResponse,String>{if cfg!(target_os="android"){return Err("invocation JVM indisponible sur Android : les plugins .cs3 s'exécutent uniquement dans l'application Windows.".into());}state.jvm.lock().await.send(serde_json::json!({"id":format!("plugin-{class_name}-{action}"),"action":"invoke","pluginPath":plugin_path,"className":class_name,"method":action,"args":args})).await}
-#[tauri::command] pub async fn jvm_search_plugins(app:AppHandle,state:State<'_,AppState>,plugins:Value,query:String)->Result<BridgeResponse,String>{if cfg!(target_os="android"){return Err("recherche JVM indisponible sur Android : les plugins .cs3 s'exécutent uniquement dans l'application Windows. Les sources natives directes restent disponibles.".into());}state.jvm.lock().await.send_streamed(serde_json::json!({"id":format!("search-{query}"),"action":"searchMany","plugins":plugins,"query":query,"timeoutMs":5000}),&app).await}
+#[tauri::command] pub async fn jvm_bridge_health(app:AppHandle,state:State<'_,AppState>)->Result<BridgeResponse,String>{
+    #[cfg(target_os="android")]
+    {
+        // Android : moteur dex natif (DexClassLoader + library-android), via le
+        // plugin netflyplayer. Même forme de réponse que le pont desktop.
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Health",serde_json::json!({})).await?;
+        return Ok(BridgeResponse{ok:raw.get("ok").and_then(Value::as_bool).unwrap_or(true),id:Some("health".into()),result:Some(raw.get("result").cloned().unwrap_or(Value::Null)),error:None});
+    }
+    #[cfg(not(target_os="android"))]
+    { let _=&app; state.jvm.lock().await.send(serde_json::json!({"id":"health","action":"health"})).await }
+}
+#[tauri::command] pub async fn jvm_invoke_plugin(app:AppHandle,state:State<'_,AppState>,plugin_path:String,class_name:String,action:String,args:Value)->Result<BridgeResponse,String>{
+    #[cfg(target_os="android")]
+    {
+        let args_json=serde_json::to_string(&args).map_err(|e|e.to_string())?;
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Invoke",serde_json::json!({"pluginPath":plugin_path,"className":class_name,"method":action,"argsJson":args_json})).await?;
+        return Ok(BridgeResponse{ok:raw.get("ok").and_then(Value::as_bool).unwrap_or(false),id:Some(format!("plugin-{class_name}-{action}")),result:Some(raw.get("result").cloned().unwrap_or(Value::Null)),error:None});
+    }
+    #[cfg(not(target_os="android"))]
+    { let _=&app; state.jvm.lock().await.send(serde_json::json!({"id":format!("plugin-{class_name}-{action}"),"action":"invoke","pluginPath":plugin_path,"className":class_name,"method":action,"args":args})).await }
+}
+#[tauri::command] pub async fn jvm_search_plugins(app:AppHandle,state:State<'_,AppState>,plugins:Value,query:String)->Result<BridgeResponse,String>{
+    #[cfg(target_os="android")]
+    {
+        // Android : recherche parallèle dans le moteur dex, puis diffusion de
+        // chaque plugin avec l'ENVELOPPE du pont desktop ({event:"plugin-result",
+        // timestamp, data:{plugin, results:[...]}}) — le PWA écoute
+        // 'cloudstream-search-result' et lit payload.data.results[].data||url.
+        let plugins_json=serde_json::to_string(&plugins).map_err(|e|e.to_string())?;
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Search",serde_json::json!({"pluginsJson":plugins_json,"query":query,"timeoutMs":5000})).await?;
+        let ts=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_millis() as i64).unwrap_or(0);
+        if let Some(list)=raw.get("plugins").and_then(Value::as_array){
+            for p in list{
+                let evt=serde_json::json!({"event":"plugin-result","timestamp":ts,"data":p});
+                let _=app.emit("cloudstream-search-result",evt);
+            }
+        }
+        return Ok(BridgeResponse{ok:true,id:Some(format!("search-{query}")),result:Some(raw),error:None});
+    }
+    #[cfg(not(target_os="android"))]
+    { let _=&app; state.jvm.lock().await.send_streamed(serde_json::json!({"id":format!("search-{query}"),"action":"searchMany","plugins":plugins,"query":query,"timeoutMs":5000}),&app).await }
+}
+
+/// Extracts a direct stream from ANY url (embed/iframe) via the library's
+/// built-in extractor registry (Uqload, Dood, Voe, ...) — applied to the
+/// non-plugin sources so nothing stays a bare embed if an extractor matches.
+/// `plugin_path`/`class_name` are ignored: the extractors ship with the
+/// library itself (desktop fat-jar / Android library-android).
+#[tauri::command] pub async fn jvm_extract_url(app:AppHandle,state:State<'_,AppState>,url:String,referer:Option<String>)->Result<BridgeResponse,String>{
+    #[cfg(target_os="android")]
+    {
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Extract",serde_json::json!({"url":url,"referer":referer})).await?;
+        return Ok(BridgeResponse{ok:raw.get("ok").and_then(Value::as_bool).unwrap_or(false),id:Some("extractUrl".into()),result:Some(raw.get("result").cloned().unwrap_or(Value::Null)),error:None});
+    }
+    #[cfg(not(target_os="android"))]
+    { let _=&app; state.jvm.lock().await.send(serde_json::json!({"id":"extractUrl","action":"extractUrl","url":url,"referer":referer})).await }
+}
 
 /// Runs the provider's real `loadLinks()` and returns normalized direct streams
 /// as `{host, lang, quality, url, type}`. `class_name` and `provider` are optional:
 /// the bridge falls back to the manifest entry class and the first provider.
-#[tauri::command] pub async fn jvm_load_links(state:State<'_,AppState>,plugin_path:String,class_name:Option<String>,provider:Option<String>,data:String)->Result<BridgeResponse,String>{
-    if cfg!(target_os="android"){return Err("chargement de liens JVM indisponible sur Android : les plugins .cs3 s'exécutent uniquement dans l'application Windows.".into());}
-    let mut req=serde_json::json!({"id":"loadLinks","action":"loadLinks","pluginPath":plugin_path,"data":data});
-    if let Some(cls)=class_name{req["className"]=Value::String(cls);}
-    if let Some(prov)=provider{req["provider"]=Value::String(prov);}
-    state.jvm.lock().await.send(req).await
+#[tauri::command] pub async fn jvm_load_links(app:AppHandle,state:State<'_,AppState>,plugin_path:String,class_name:Option<String>,provider:Option<String>,data:String)->Result<BridgeResponse,String>{
+    #[cfg(target_os="android")]
+    {
+        // Android : moteur dex natif via netflyplayer (DexClassLoader sur le
+        // .cs3 + library-android en parent). Le résultat suit EXACTEMENT la
+        // forme de LinkExtractor.loadLinks du pont desktop (sources[{host,url,
+        // quality,lang,type}], directCount, extractorsUsed, ...).
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3LoadLinks",serde_json::json!({"pluginPath":plugin_path,"className":class_name,"provider":provider,"data":data})).await?;
+        return Ok(BridgeResponse{ok:raw.get("ok").and_then(Value::as_bool).unwrap_or(false),id:Some("loadLinks".into()),result:Some(raw.get("result").cloned().unwrap_or(Value::Null)),error:None});
+    }
+    #[cfg(not(target_os="android"))]
+    {
+        let _=&app;
+        let mut req=serde_json::json!({"id":"loadLinks","action":"loadLinks","pluginPath":plugin_path,"data":data});
+        if let Some(cls)=class_name{req["className"]=Value::String(cls);}
+        if let Some(prov)=provider{req["provider"]=Value::String(prov);}
+        state.jvm.lock().await.send(req).await
+    }
 }

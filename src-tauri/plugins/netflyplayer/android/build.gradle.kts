@@ -28,6 +28,14 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation(project(":tauri-android"))
 
+    // Moteur de plugins .cs3 (CloudStream) : library-android publie les
+    // com.lagradost.cloudstream3.* compilés pour Android (DEX), avec la MÊME
+    // ABI que celle contre laquelle les dépôts CloudStream construisent leurs
+    // plugins. Version alignée sur library-jvm du pont desktop
+    // (scripts/build_jvm_bridge.sh). Le dépôt JitPack est injecté dans
+    // gen/android/build.gradle.kts par build-apk.yml (étape gradle patch).
+    implementation("com.github.recloudstream.cloudstream:library-android:master-5024ace292-1")
+
     // media3: the only Android stack that can merge a video source and a
     // separate audio source at playback time without re-encoding.
     val media3 = "1.4.1"

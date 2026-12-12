@@ -8,6 +8,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
 
 @InvokeArg
 class PlayArgs {
@@ -18,14 +19,56 @@ class PlayArgs {
     var title: String? = null
 }
 
+@InvokeArg
+class Cs3SearchArgs {
+    /** JSON de la liste {pluginPath, name, className?, provider?} — même forme
+     * que l'argument `plugins` du pont desktop (passé en string pour éviter un
+     * binding complexe côté InvokeArg). */
+    lateinit var pluginsJson: String
+    lateinit var query: String
+    var timeoutMs: Long = 5000
+}
+
+@InvokeArg
+class Cs3LoadLinksArgs {
+    lateinit var pluginPath: String
+    var className: String? = null
+    var provider: String? = null
+    lateinit var data: String
+}
+
+@InvokeArg
+class Cs3ExtractArgs {
+    lateinit var url: String
+    var referer: String? = null
+}
+
+@InvokeArg
+class Cs3InvokeArgs {
+    lateinit var pluginPath: String
+    var className: String? = null
+    lateinit var method: String
+    /** JSON array des arguments (string, pour éviter un binding complexe). */
+    var argsJson: String = "[]"
+}
+
+@InvokeArg
+class AudioTrackArgs {
+    lateinit var trackId: String
+}
+
 /**
- * Bridge between the Rust command `plugin:netflyplayer|play` and the
- * full-screen ExoPlayer activity.
- *
- * The whole point of this plugin is the `audioUrl` case: a 4K VO video coming
- * from the local torrent HTTP server plus a French audio track extracted from
- * a host. ExoPlayer merges them at playback time; nothing is re-encoded and
- * nothing is written to disk.
+ * Bridge between the Rust commands `plugin:netflyplayer|*` and the native
+ * pieces :
+ *  - `play` : full-screen ExoPlayer activity (the whole point is the
+ *    `audioUrl` case: a 4K VO torrent stream + a French audio track merged by
+ *    ExoPlayer, nothing re-encoded, nothing written to disk) ;
+ *  - `cs3Health/cs3Search/cs3LoadLinks/cs3Extract` : the .cs3 plugin engine
+ *    (DexClassLoader, see [Cs3Host]) — the Android port of the desktop
+ *    jvm-bridge, same JSON shapes ;
+ *  - `audioTracks/setAudioTrack` : ExoPlayer `currentTracks` inventory and
+ *    audio override on the ACTIVE playback (Android replacement for the
+ *    ffprobe `probe_audio_tracks`, which has no binary on Android).
  */
 @TauriPlugin
 class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
@@ -55,6 +98,93 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(res)
         } catch (e: Exception) {
             invoke.reject(e.message ?: "failed to start playback")
+        }
+    }
+
+    /** Le moteur .cs3 peut bloquer plusieurs secondes : jamais sur le thread invoke. */
+    private fun runCs3(invoke: Invoke, block: () -> Map<String, Any?>) {
+        Thread {
+            try {
+                val res = JSObject()
+                res.put("ok", true)
+                res.put("result", JSONObject.wrap(block()))
+                invoke.resolve(res)
+            } catch (t: Throwable) {
+                invoke.reject(t.message ?: (t.javaClass.simpleName + " (cs3)"))
+            }
+        }.start()
+    }
+
+    @Command
+    fun cs3Health(invoke: Invoke) {
+        runCs3(invoke) { Cs3Host.health() }
+    }
+
+    @Command
+    fun cs3Search(invoke: Invoke) {
+        val args = invoke.parseArgs(Cs3SearchArgs::class.java)
+        runCs3(invoke) {
+            Cs3Host.searchMany(activity, args.pluginsJson, args.query, args.timeoutMs)
+        }
+    }
+
+    @Command
+    fun cs3LoadLinks(invoke: Invoke) {
+        val args = invoke.parseArgs(Cs3LoadLinksArgs::class.java)
+        runCs3(invoke) {
+            Cs3Host.loadLinks(activity, args.pluginPath, args.className, args.provider, args.data)
+        }
+    }
+
+    @Command
+    fun cs3Extract(invoke: Invoke) {
+        val args = invoke.parseArgs(Cs3ExtractArgs::class.java)
+        runCs3(invoke) {
+            Cs3Host.extract(activity, args.url, args.referer)
+        }
+    }
+
+    @Command
+    fun cs3Invoke(invoke: Invoke) {
+        val args = invoke.parseArgs(Cs3InvokeArgs::class.java)
+        runCs3(invoke) {
+            Cs3Host.invoke(activity, args.pluginPath, args.className, args.method, args.argsJson)
+        }
+    }
+
+    // ---- Inventaire des pistes audio du playback ACTIF (ExoPlayer) ----
+
+    @Command
+    fun audioTracks(invoke: Invoke) {
+        val player = PlayerActivity.activeInstance
+        if (player == null) {
+            invoke.reject("no active playback")
+            return
+        }
+        try {
+            val res = JSObject()
+            res.put("ok", true)
+            res.put("result", JSONObject.wrap(player.audioTracks()))
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "audioTracks failed")
+        }
+    }
+
+    @Command
+    fun setAudioTrack(invoke: Invoke) {
+        val args = invoke.parseArgs(AudioTrackArgs::class.java)
+        val player = PlayerActivity.activeInstance
+        if (player == null) {
+            invoke.reject("no active playback")
+            return
+        }
+        try {
+            val res = JSObject()
+            res.put("ok", player.selectAudioTrack(args.trackId))
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "setAudioTrack failed")
         }
     }
 }

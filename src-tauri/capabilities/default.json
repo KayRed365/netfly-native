@@ -35,10 +35,12 @@
     "allow-jvm-invoke-plugin",
     "allow-jvm-search-plugins",
     "allow-jvm-load-links",
+    "allow-jvm-extract-url",
     "allow-torrent-add",
     "allow-torrent-stream-url",
     "allow-mpv-play",
     "allow-play-with-audio",
-    "allow-probe-audio-tracks"
+    "allow-probe-audio-tracks",
+    "netflyplayer:default"
   ]
 }

@@ -116,6 +116,62 @@ final class LinkExtractor {
         return out;
     }
 
+    /**
+     * Extracts a direct stream from ANY url (embed/iframe) through the
+     * library's extractor registry (ExtractorApiKt.loadExtractor) — the
+     * same 295 built-in extractors (Uqload, Dood, Voe, ...) the plugins use
+     * internally. This is the `extractUrl` bridge action applied to the
+     * non-plugin sources returned by the API (french-stream embeds, ...).
+     * No plugin is required: the registry ships inside library-jvm.
+     */
+    static Map<String, Object> extractUrl(String url, String referer) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("stage", "extractUrl");
+        out.put("url", url);
+        out.put("referer", referer);
+        List<Object> links = new CopyOnWriteArrayList<>();
+        List<Object> subs = new CopyOnWriteArrayList<>();
+        try {
+            Class<?> kt = Class.forName("com.lagradost.cloudstream3.utils.ExtractorApiKt", true, LinkExtractor.class.getClassLoader());
+            Method m = null;
+            for (Method cand : kt.getDeclaredMethods()) {
+                if (!"loadExtractor".equals(cand.getName())) continue;
+                if (cand.getParameterTypes().length == 4) { m = cand; break; }
+                if (cand.getParameterTypes().length == 3 && m == null) m = cand;
+            }
+            if (m == null) { out.put("ok", false); out.put("error", "loadExtractor not found in the library"); return out; }
+            ClassLoader loader = LinkExtractor.class.getClassLoader();
+            Object subCb = callbackProxy(loader, subs, "subtitle");
+            Object linkCb = callbackProxy(loader, links, "extractor");
+            Object accepted;
+            if (m.getParameterTypes().length == 4) accepted = SuspendCaller.call(null, m, url, referer, subCb, linkCb);
+            else accepted = SuspendCaller.call(null, m, url, subCb, linkCb);
+            out.put("extractorMethod", m.getParameterTypes().length + " params");
+            out.put("accepted", String.valueOf(accepted));
+            List<Map<String, Object>> sources = describeLinks(links);
+            out.put("links", sources);
+            out.put("linkCount", sources.size());
+            out.put("extractorsUsed", distinctHosts(sources));
+            out.put("subtitles", describeSubtitles(subs));
+            out.put("directCount", sources.stream().filter(s -> "hls".equals(s.get("type")) || "mp4".equals(s.get("type"))).count());
+            out.put("ok", sources.stream().anyMatch(s -> "hls".equals(s.get("type")) || "mp4".equals(s.get("type"))));
+            if (!Boolean.TRUE.equals(out.get("ok")) && !out.containsKey("error")) {
+                out.put("error", "no extractor matched this URL (kept as embed)");
+            }
+        } catch (Throwable t) {
+            out.put("ok", false);
+            out.put("errorType", t.getClass().getName());
+            out.put("error", String.valueOf(t.getMessage()));
+            for (Throwable x = t; x != null; x = x.getCause()) {
+                if (x instanceof NoClassDefFoundError || x instanceof ClassNotFoundException) {
+                    out.put("missingClass", String.valueOf(x.getMessage()).replace('/', '.'));
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
     /** Distinct extractor hosts, in the order they first emitted. */
     private static List<String> distinctHosts(List<Map<String, Object>> sources) {
         Set<String> seen = new LinkedHashSet<>();

@@ -5,8 +5,11 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -15,6 +18,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.trackselection.TrackSelectionOverride
 import androidx.media3.ui.PlayerView
 
 /**
@@ -39,6 +43,12 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_AUDIO_DELAY = "audioDelayMs"
         const val EXTRA_SUBTITLE_URL = "subtitleUrl"
         const val EXTRA_TITLE = "title"
+
+        /** Playback actif — les commandes `audioTracks`/`setAudioTrack` du
+         * plugin y sont routées (remplacement Android de `probe_audio_tracks`,
+         * qui n'a pas de binaire ffprobe sur Android). */
+        var activeInstance: PlayerActivity? = null
+            private set
     }
 
     private var player: ExoPlayer? = null
@@ -46,6 +56,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeInstance = this
 
         val pv = PlayerView(this)
         pv.layoutParams = FrameLayout.LayoutParams(
@@ -119,8 +130,60 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (activeInstance === this) activeInstance = null
         view?.player = null
         player?.release()
         player = null
+    }
+
+    /** Inventaire complet des pistes audio du flux courant
+     * ([ExoPlayer.getCurrentTracks]) : langues, labels, codecs, sélection. */
+    fun audioTracks(): List<Map<String, Any?>> {
+        val p = player ?: return emptyList()
+        val out = ArrayList<Map<String, Any?>>()
+        for (group in p.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until group.length) {
+                val f = group.getTrackFormat(i)
+                out.add(
+                    linkedMapOf(
+                        "id" to trackIdOf(group, i, f),
+                        "language" to f.language,
+                        "label" to f.label,
+                        "codecs" to f.codecs,
+                        "bitrate" to f.bitrate,
+                        "channels" to f.channelCount,
+                        "selected" to group.isTrackSelected(i),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun trackIdOf(group: Tracks.Group, i: Int, f: Format): String =
+        f.id ?: "audio:${System.identityHashCode(group.mediaTrackGroup)}:$i"
+
+    /** Sélectionne une piste audio (override de sélection) ; "auto" annule. */
+    fun selectAudioTrack(trackId: String): Boolean {
+        val p = player ?: return false
+        if (trackId == "auto") {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
+            return true
+        }
+        for (group in p.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until group.length) {
+                if (trackIdOf(group, i, group.getTrackFormat(i)) == trackId) {
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                        .build()
+                    return true
+                }
+            }
+        }
+        return false
     }
 }

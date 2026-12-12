@@ -1,5 +1,13 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "Allows the app to start native playback."
-permissions = ["allow-play"]
+description = "Playback, moteur .cs3 (DexClassLoader) et inventaire des pistes audio."
+permissions = [
+    "allow-play",
+    "allow-cs3-search-plugins",
+    "allow-cs3-load-links",
+    "allow-cs3-extract-url",
+    "allow-cs3-invoke-plugin",
+    "allow-audio-tracks",
+    "allow-set-audio-track",
+]
