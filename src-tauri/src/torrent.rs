@@ -72,7 +72,7 @@ async fn ensure_engine(
         .map_err(|e| format!("could not bind stream server: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     tokio::spawn(serve(listener, handles.clone()));
-    tracing::info!("torrent stream server on 127.0.0.1:{port}");
+    log::info!("serveur de flux torrent sur 127.0.0.1:{port}");
 
     *guard = Some(TorrentEngine {
         session: session.clone(),
@@ -137,7 +137,7 @@ async fn serve(listener: TcpListener, handles: Handles) {
         let handles = handles.clone();
         tokio::spawn(async move {
             if let Err(e) = handle_conn(sock, handles).await {
-                tracing::debug!("stream conn ended: {e}");
+                log::debug!("connexion de flux terminée : {e}");
             }
         });
     }
@@ -237,7 +237,7 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
     let mut stream = match handle.clone().stream(file_index).await {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!("stream({file_index}) failed: {e:#}");
+            log::warn!("flux({file_index}) en échec : {e:#}");
             reply(&mut sock, "503 Service Unavailable").await?;
             return Ok(());
         }
