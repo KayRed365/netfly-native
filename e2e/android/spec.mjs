@@ -59,22 +59,22 @@ const run = async () => {
   try {
     // ---- Preuves minimales -------------------------------------------------
     // 1-2. ToS : le texte prouve que le WebView a chargé la PWA Railway.
-    const tos = await browser.$('//*[contains(@text,"Bienvenue sur Netfly")]');
+    const tos = await browser.$('(//*[contains(@text,"Bienvenue sur Netfly")])[1]', { strict: false });
     await tos.waitForExist({ timeout: 120_000 });
     await tos.click(); // le texte est tapé pour scroller, pas pour cocher
     console.log('[e2e-android] ToS affiché');
 
     // 3. Coche le libellé (tap sur le <label> bascule la checkbox) puis accepte.
-    const label = await browser.$('//*[contains(@text,"J\'ai lu et j\'accepte")]');
+    const label = await browser.$('(//*[contains(@text,"J\'ai lu et j\'accepte")])[1]', { strict: false });
     await label.waitForExist({ timeout: 20_000 });
     await label.click();
-    const accept = await browser.$('//*[contains(@text,"Accepter et continuer")]');
+    const accept = await browser.$('(//*[contains(@text,"Accepter et continuer")])[1]', { strict: false });
     await accept.waitForEnabled({ timeout: 20_000 });
     await accept.click();
     console.log('[e2e-android] ToS accepté');
 
     // 4. Accueil + navbar : l'interface n'est pas cassée.
-    const accueil = await browser.$('//*[contains(@text,"Accueil")]');
+    const accueil = await browser.$('(//*[contains(@text,"Accueil")])[1]', { strict: false });
     await accueil.waitForExist({ timeout: 120_000 });
     await shot('01-home');
     console.log('[e2e-android] accueil + navbar visibles');
@@ -108,13 +108,13 @@ const run = async () => {
       );
       await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
 
-      const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`);
+      const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
       await profileCard.waitForDisplayed({ timeout: 120_000 });
       await profileCard.click();
 
       // 7. /extensions : la section « Sources prête » doit être lisible.
       await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
-      const syncBtn = await browser.$('[data-testid="sync-button"], //*[contains(text(),"Resynchroniser")]');
+      const syncBtn = await browser.$('[data-testid="sync-button"], //*[contains(text(),"Resynchroniser")]', { strict: false });
       await syncBtn.waitForEnabled({ timeout: 120_000 });
       await browser.waitUntil(async () => syncBtn.isEnabled(), { timeout: SYNC_TIMEOUT_MS });
       await syncBtn.click();
@@ -123,7 +123,7 @@ const run = async () => {
       let lastHeading = '';
       const t0 = Date.now();
       while (Date.now() - t0 < SYNC_TIMEOUT_MS) {
-        const heading = await browser.$('[data-testid="sources-count"], h2');
+        const heading = await browser.$('[data-testid="sources-count"], h2', { strict: false });
         if (await heading.isExisting()) {
           lastHeading = (await heading.getText()).trim();
           const m = lastHeading.match(/\((\d+)\)/);
@@ -136,7 +136,7 @@ const run = async () => {
       }
       assert.ok(installed > 0, `aucune source après attente (dernier titre : « ${lastHeading} »)`);
       // « non écrasé » : l'élément est affiché et a une hauteur exploitable.
-      const heading = await browser.$('[data-testid="sources-count"], h2');
+      const heading = await browser.$('[data-testid="sources-count"], h2', { strict: false });
       const size = await heading.getSize();
       assert.ok(size.height > 5, `titre Sources écrasé (hauteur ${size.height}px)`);
       await shot('02-extensions');

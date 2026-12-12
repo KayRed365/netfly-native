@@ -50,7 +50,7 @@ async function textOf(el) {
  * WebdriverIO (strict mode) exige l'unicité. strict:false en ceinture.
  */
 async function findByTextOrSelector(browser, selector, containsText, timeout = 30_000) {
-  const bySel = await browser.$(selector);
+  const bySel = await browser.$(selector, { strict: false });
   try {
     await bySel.waitForDisplayed({ timeout: Math.max(timeout, 20_000) });
     return bySel;
@@ -120,10 +120,12 @@ const run = async () => {
     await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
 
     // 4. Sélecteur de profil : notre unique profil, puis la navbar.
-    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`);
+    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
     await profileCard.waitForDisplayed({ timeout: 60_000 });
     await profileCard.click();
-    const navbar = await findByTextOrSelector(browser, 'nav.nav-top a', 'Accueil', 60_000);
+    // navbar : le lien « Accueil » — nœud feuille unique (les 7 <a> du nav
+    // violeraient le strict mode d'un sélecteur CSS multi-match).
+    const navbar = await browser.$('(//*[contains(normalize-space(text()), "Accueil")])[1]', { strict: false });
     await navbar.waitForDisplayed({ timeout: 60_000 });
     console.log('[e2e-windows] profil choisi, navbar visible');
 
@@ -144,7 +146,7 @@ const run = async () => {
     let lastHeading = '';
     const t0 = Date.now();
     while (Date.now() - t0 < SYNC_TIMEOUT_MS) {
-      const heading = await browser.$('[data-testid="sources-count"], h2');
+      const heading = await browser.$('[data-testid="sources-count"], h2', { strict: false });
       if (await heading.isExisting()) {
         lastHeading = await textOf(heading);
         const m = lastHeading.match(/\((\d+)\)/);
@@ -161,7 +163,7 @@ const run = async () => {
     console.log(`[e2e-windows] ${installed} source(s) prête(s) — titre : « ${lastHeading} »`);
 
     // 7. Aucune erreur affichée.
-    const syncError = await browser.$('[data-testid="sync-error"]');
+    const syncError = await browser.$('[data-testid="sync-error"]', { strict: false });
     if (await syncError.isExisting()) {
       fail(`erreur de synchronisation affichée : ${await textOf(syncError)}`);
     }

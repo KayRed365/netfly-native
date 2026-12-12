@@ -104,16 +104,16 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          # tauri-plugin-log LogDir = app_log_dir = {identifier}/logs :
-          # chercher ai.netfly.app (réel) et Netfly (ticket) sous %APPDATA%.
-          for d in "${APPDATA//\\//}/ai.netfly.app/logs" "${APPDATA//\\//}/Netfly/logs"; do
+          # tauri-plugin-log LogDir = app_log_dir : sous Windows c'est
+          # %LOCALAPPDATA%\{identifier}\logs (v2) — chercher les variantes.
+          for d in "${LOCALAPPDATA//\\//}/ai.netfly.app/logs" "${APPDATA//\\//}/ai.netfly.app/logs" "${LOCALAPPDATA//\\//}/Netfly/logs" "${APPDATA//\\//}/Netfly/logs"; do
             if [ -f "$d/app.log" ]; then
               echo "== $d =="
               cp "$d/app.log" out/app.log
               break
             fi
           done
-          [ -f out/app.log ] || echo "app.log absent" | tee out/app.log.absent
+          [ -f out/app.log ] || { echo "app.log absent (répertoires explorés :)" | tee out/app.log.absent; ls "${LOCALAPPDATA//\\//}" 2>/dev/null | grep -i -E "netfly|ai\.netfly" >> out/app.log.absent || true; ls "${APPDATA//\\//}" 2>/dev/null | grep -i -E "netfly|ai\.netfly" >> out/app.log.absent || true; }
           CRASH="${TEMP//\\//}/netfly-crash.log"
           [ -f "$CRASH" ] && cp "$CRASH" out/netfly-crash.log || true
           [ -f driver.log ] && cp driver.log out/
