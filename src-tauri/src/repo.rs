@@ -48,10 +48,27 @@ pub enum MediaKind {
     Other,
 }
 
+/// Les dépôts CloudStream publient `version` tantôt en chaîne, tantôt en
+/// nombre (frenchCS, phisher98 : `"version": 29`). serde refuse un nombre
+/// pour Option<String> et fait alors échouer la LISTE ENTIÈRE — on tolère
+/// string / nombre / null.
+fn version_from_json<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => Ok(Some(s)),
+        serde_json::Value::Number(n) => Ok(Some(n.to_string())),
+        other => Ok(Some(other.to_string())),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDescriptor {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "version_from_json")]
     pub version: Option<String>,
     #[serde(default, rename = "lang", alias = "language")]
     pub language: Option<String>,
