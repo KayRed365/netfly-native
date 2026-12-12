@@ -39,6 +39,13 @@ jobs:
           npm install --no-audit --no-fund
           npm run build
 
+      # tauri-build exige icons/icon.ico pour la ressource Windows
+      - name: Icônes (offline, scripts/make_icon.py)
+        shell: bash
+        run: |
+          python scripts/make_icon.py
+          npx tauri icon app-icon.png
+
       - name: Cargo build (debug, custom-protocol)
         shell: bash
         run: cargo build --manifest-path src-tauri/Cargo.toml

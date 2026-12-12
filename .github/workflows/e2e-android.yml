@@ -153,7 +153,7 @@ jobs:
           echo "KVM : $(ls /dev/kvm 2>/dev/null || echo ABSENT)"
           ls /dev/kvm
       - name: E2E sur l'émulateur
-        uses: reactivecircus/android-emulator-runner@v3
+        uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
         with:
