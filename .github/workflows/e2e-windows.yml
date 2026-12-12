@@ -27,9 +27,8 @@ jobs:
         with:
           node-version: "22"
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
+      # Pas de rust-cache : avec un Cargo.lock committé, un build froid est
+      # reproductible et évite les incohérences de fingerprints.
 
       # generate_context! embarque ../dist : le frontend doit être construit
       # avant cargo build, même si la fenêtre charge l'URL Railway.
@@ -51,7 +50,7 @@ jobs:
       # (session WebDriver jamais créée, DevToolsActivePort absent).
       - name: Cargo build (release, custom-protocol)
         shell: bash
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Install tauri-driver
         shell: bash

@@ -52,9 +52,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
+      # Pas de rust-cache : Cargo.lock committé + build froid reproductible.
+
       - name: npm install + dist
         shell: bash
         run: |
