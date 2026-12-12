@@ -1,0 +1,157 @@
+/**
+ * E2E Windows (EXE) — tauri-driver + WebdriverIO.
+ *
+ * Preuves attendues (la CI est ROUGE si l'une échoue) :
+ *  1. l'EXE se lance et l'écran ToS s'affiche (le WebView charge la PWA
+ *     Railway — sinon, rien n'apparaît) ;
+ *  2. le ToS est acceptable (checkbox + bouton) ;
+ *  3. la connexion par jeton pré-semmé fonctionne, un profil est choisi,
+ *     la navbar s'affiche (interface non cassée) ;
+ *  4. sur /extensions, le bouton « Resynchroniser » déclenche la
+ *     synchronisation : les commandes Rust (repo_install_all) téléchargent
+ *     les .cs3 — la section « Sources prête (N) » passe à N > 0 ;
+ *  5. aucune erreur de synchronisation n'est affichée (data-testid
+ *     sync-error absent).
+ *
+ * Les requêtes émises sont prouvées par l'artefact app.log (une ligne
+ * « téléchargé <url> » par .cs3, CHANTIER 1) et par l'état final N > 0.
+ *
+ * Lancement : voir .github/workflows/e2e-windows.yml
+ *   npx tauri-driver &  # port 4444
+ *   node e2e/windows/spec.mjs
+ */
+
+import assert from 'node:assert/strict';
+import { remote } from 'webdriverio';
+import { existsSync } from 'node:fs';
+import { PWA_URL, createE2EAccount } from '../helpers.mjs';
+
+const EXE = process.env.NETFLY_EXE || 'src-tauri/target/debug/netfly-native.exe';
+if (!existsSync(EXE)) {
+  console.error(`EXE introuvable : ${EXE} (NETFLY_EXE pour changer le chemin)`);
+  process.exit(2);
+}
+console.log(`[e2e-windows] EXE : ${EXE}`);
+
+const SYNC_TIMEOUT_MS = 8 * 60_000;
+
+function fail(msg) {
+  throw new Error(msg);
+}
+
+async function textOf(el) {
+  return (await el.getText()).trim();
+}
+
+/** Cherche un élément par sélecteur préféré, avec repli texte. */
+async function findByTextOrSelector(browser, selector, containsText, timeout = 30_000) {
+  const bySel = await browser.$(selector);
+  try {
+    await bySel.waitForDisplayed({ timeout: 3_000 });
+    return bySel;
+  } catch {
+    /* sélecteur absent : repli XPath texte */
+  }
+  const byText = await browser.$(`//*[contains(normalize-space(.), "${containsText}")][1]`);
+  await byText.waitForDisplayed({ timeout });
+  return byText;
+}
+
+const run = async () => {
+  // 0. Compte jetable (REST) pendant que le driver démarre.
+  const accountPromise = createE2EAccount();
+  console.log('[e2e-windows] connexion à tauri-driver (127.0.0.1:4444)…');
+  const browser = await remote({
+    hostname: '127.0.0.1',
+    port: 4444,
+    path: '/',
+    capabilities: {
+      'tauri:options': { application: EXE },
+    },
+    logLevel: 'error',
+  });
+  console.log('[e2e-windows] session WebDriver ouverte');
+
+  try {
+    // 1. Écran ToS : le WebView a chargé la PWA Railway.
+    const tos = await findByTextOrSelector(browser, '[data-testid="tos-checkbox"]', 'Bienvenue sur Netfly', 60_000);
+    await tos.waitForDisplayed({ timeout: 60_000 });
+    const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
+
+    // 2. Acceptation (coche + bouton).
+    await tos.click();
+    await (await accept.waitForDisplayed({ timeout: 10_000 })).click();
+    console.log('[e2e-windows] ToS accepté');
+
+    // 3. Session pré-semmée : jeton + miroir local, puis rechargement.
+    const account = await accountPromise;
+    console.log(`[e2e-windows] compte créé : ${account.username} (profil « ${account.profileName} »)`);
+    await browser.execute(
+      (token, userJson) => {
+        localStorage.setItem('netfly.account.token', token);
+        localStorage.setItem('netfly.account.user', userJson);
+        localStorage.setItem('nf_app_promo_off', '1');
+      },
+      account.token,
+      JSON.stringify({ username: account.username, avatar: {} }),
+    );
+    await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
+
+    // 4. Sélecteur de profil : notre unique profil, puis la navbar.
+    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`);
+    await profileCard.waitForDisplayed({ timeout: 60_000 });
+    await profileCard.click();
+    const navbar = await findByTextOrSelector(browser, 'nav.nav-top a', 'Accueil', 60_000);
+    await navbar.waitForDisplayed({ timeout: 60_000 });
+    console.log('[e2e-windows] profil choisi, navbar visible');
+
+    // 5. Page Extensions + synchronisation.
+    await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
+    const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
+    await syncBtn.waitForEnabled({ timeout: 60_000 });
+
+    // La réconciliation automatique peut tourner : on attend la fin du
+    // premier passage (bouton réactivé) avant de cliquer nous-mêmes.
+    await browser.waitUntil(async () => syncBtn.isEnabled(), { timeout: SYNC_TIMEOUT_MS });
+    await syncBtn.click();
+    console.log('[e2e-windows] synchronisation déclenchée');
+
+    // 6. « Sources prête (N) » avec N > 0 — la preuve que les commandes
+    //    Rust passent l'ACL et téléchargent les .cs3.
+    let installed = -1;
+    let lastHeading = '';
+    const t0 = Date.now();
+    while (Date.now() - t0 < SYNC_TIMEOUT_MS) {
+      const heading = await browser.$('[data-testid="sources-count"], h2');
+      if (await heading.isExisting()) {
+        lastHeading = await textOf(heading);
+        const m = lastHeading.match(/\((\d+)\)/);
+        if (m) {
+          installed = Number(m[1]);
+          if (installed > 0) break;
+        }
+      }
+      await browser.pause(10_000);
+    }
+    if (installed <= 0) {
+      fail(`aucune source installée après ${Math.round(SYNC_TIMEOUT_MS / 60000)} min (dernier titre : « ${lastHeading} »)`);
+    }
+    console.log(`[e2e-windows] ${installed} source(s) prête(s) — titre : « ${lastHeading} »`);
+
+    // 7. Aucune erreur affichée.
+    const syncError = await browser.$('[data-testid="sync-error"]');
+    if (await syncError.isExisting()) {
+      fail(`erreur de synchronisation affichée : ${await textOf(syncError)}`);
+    }
+
+    assert.ok(installed > 0, 'au moins une source installée');
+    console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK');
+  } finally {
+    await browser.deleteSession();
+  }
+};
+
+run().catch((err) => {
+  console.error('[e2e-windows] ÉCHEC :', err && err.message ? err.message : err);
+  process.exit(1);
+});

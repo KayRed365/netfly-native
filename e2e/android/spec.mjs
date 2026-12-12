@@ -1,0 +1,166 @@
+/**
+ * E2E Android (APK) — Appium (UiAutomator2) sur l'émulateur GitHub Actions.
+ *
+ * Preuves MINIMALES (la CI est ROUGE si l'une échoue) :
+ *  1. l'APK s'installe et se lance sans crash (le process reste vivant,
+ *     vérifié aussi par logcat dans le workflow) ;
+ *  2. l'écran ToS s'affiche : le WebView a chargé la PWA Railway ;
+ *  3. le ToS est acceptable (tap sur le libellé + bouton) ;
+ *  4. l'accueil s'affiche avec sa navbar (interface non cassée) ;
+ *  5. une capture d'écran est produite pour l'artefact CI.
+ *
+ * Preuve ÉTENDUE (si le contexte WebView est disponible — chromedriver) :
+ *  6. connexion par jeton pré-semmé, profil choisi ;
+ *  7. /extensions : « Sources prête (N) » est lisible (non écrasée :
+ *     l'élément est affiché et dimensionné) et N > 0 après synchronisation.
+ *
+ * Lancement : voir .github/workflows/e2e-android.yml (reactivecircus
+ * android-emulator-runner, puis `node e2e/android/spec.mjs`).
+ */
+
+import assert from 'node:assert/strict';
+import { remote } from 'webdriverio';
+import { existsSync } from 'node:fs';
+import { PWA_URL, createE2EAccount } from '../helpers.mjs';
+
+const APK = process.env.NETFLY_APK;
+const SERIAL = process.env.ANDROID_SERIAL || 'emulator-5554';
+if (!APK || !existsSync(APK)) {
+  console.error('NETFLY_APK manquant (chemin du .apk installé par le workflow)');
+  process.exit(2);
+}
+console.log(`[e2e-android] APK : ${APK} (serial ${SERIAL})`);
+
+const SYNC_TIMEOUT_MS = 8 * 60_000;
+let mode = 'BASIC';
+
+const run = async () => {
+  const browser = await remote({
+    hostname: '127.0.0.1',
+    port: 4723,
+    path: '/',
+    capabilities: {
+      platformName: 'Android',
+      'appium:automationName': 'Uiautomator2',
+      'appium:app': APK,
+      'appium:appPackage': 'ai.netfly.app',
+      'appium:appActivity': '.MainActivity',
+      'appium:appWaitForLaunch': true,
+      'appium:newCommandTimeout': 600,
+      'appium:udid': SERIAL,
+      'appium:chromedriverAutodownload': true,
+    },
+    logLevel: 'error',
+  });
+  console.log('[e2e-android] session Appium ouverte');
+
+  const shot = (name) => browser.saveScreenshot(`e2e/android/out/${name}.png`).catch(() => {});
+
+  try {
+    // ---- Preuves minimales -------------------------------------------------
+    // 1-2. ToS : le texte prouve que le WebView a chargé la PWA Railway.
+    const tos = await browser.$('//*[contains(@text,"Bienvenue sur Netfly")]');
+    await tos.waitForExist({ timeout: 120_000 });
+    await tos.click(); // le texte est tapé pour scroller, pas pour cocher
+    console.log('[e2e-android] ToS affiché');
+
+    // 3. Coche le libellé (tap sur le <label> bascule la checkbox) puis accepte.
+    const label = await browser.$('//*[contains(@text,"J\'ai lu et j\'accepte")]');
+    await label.waitForExist({ timeout: 20_000 });
+    await label.click();
+    const accept = await browser.$('//*[contains(@text,"Accepter et continuer")]');
+    await accept.waitForEnabled({ timeout: 20_000 });
+    await accept.click();
+    console.log('[e2e-android] ToS accepté');
+
+    // 4. Accueil + navbar : l'interface n'est pas cassée.
+    const accueil = await browser.$('//*[contains(@text,"Accueil")]');
+    await accueil.waitForExist({ timeout: 120_000 });
+    await shot('01-home');
+    console.log('[e2e-android] accueil + navbar visibles');
+
+    // 5. Le process doit toujours être vivant.
+    const pid = await browser.getCurrentPackage();
+    assert.equal(pid, 'ai.netfly.app', 'le premier plan doit rester Netfly');
+
+    // ---- Preuve étendue (meilleur effort) ----------------------------------
+    let extendedOk = false;
+    let extendedErr = null;
+    try {
+      const contexts = await browser.getContexts();
+      const webview = contexts.find((c) => String(c).includes('WEBVIEW'));
+      if (!webview) throw new Error(`pas de contexte WEBVIEW (contextes : ${contexts.join(', ')})`);
+      await browser.switchContext(webview);
+      mode = 'EXTENDED';
+      console.log(`[e2e-android] contexte WebView : ${webview}`);
+
+      // 6. Compte jetable + session pré-semmée, puis rechargement.
+      const account = await createE2EAccount();
+      console.log(`[e2e-android] compte créé : ${account.username}`);
+      await browser.execute(
+        (token, userJson) => {
+          localStorage.setItem('netfly.account.token', token);
+          localStorage.setItem('netfly.account.user', userJson);
+          localStorage.setItem('nf_app_promo_off', '1');
+        },
+        account.token,
+        JSON.stringify({ username: account.username, avatar: {} }),
+      );
+      await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
+
+      const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`);
+      await profileCard.waitForDisplayed({ timeout: 120_000 });
+      await profileCard.click();
+
+      // 7. /extensions : la section « Sources prête » doit être lisible.
+      await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
+      const syncBtn = await browser.$('[data-testid="sync-button"], //*[contains(text(),"Resynchroniser")]');
+      await syncBtn.waitForEnabled({ timeout: 120_000 });
+      await browser.waitUntil(async () => syncBtn.isEnabled(), { timeout: SYNC_TIMEOUT_MS });
+      await syncBtn.click();
+
+      let installed = -1;
+      let lastHeading = '';
+      const t0 = Date.now();
+      while (Date.now() - t0 < SYNC_TIMEOUT_MS) {
+        const heading = await browser.$('[data-testid="sources-count"], h2');
+        if (await heading.isExisting()) {
+          lastHeading = (await heading.getText()).trim();
+          const m = lastHeading.match(/\((\d+)\)/);
+          if (m) {
+            installed = Number(m[1]);
+            if (installed > 0) break;
+          }
+        }
+        await browser.pause(10_000);
+      }
+      assert.ok(installed > 0, `aucune source après attente (dernier titre : « ${lastHeading} »)`);
+      // « non écrasé » : l'élément est affiché et a une hauteur exploitable.
+      const heading = await browser.$('[data-testid="sources-count"], h2');
+      const size = await heading.getSize();
+      assert.ok(size.height > 5, `titre Sources écrasé (hauteur ${size.height}px)`);
+      await shot('02-extensions');
+      console.log(`[e2e-android] EXTENDED OK : ${installed} source(s), titre « ${lastHeading} » (${size.height}px)`);
+      extendedOk = true;
+    } catch (err) {
+      extendedErr = err;
+      console.warn(`[e2e-android] preuve étendue indisponible (${err.message}) — on retombe sur les preuves minimales`);
+      try { await browser.switchContext('NATIVE_APP'); } catch { /* ignore */ }
+    }
+
+    await shot('03-final');
+    console.log(`[e2e-android] SUCCÈS (mode ${mode}${extendedOk ? '' : ' — étendu non vérifié'})`);
+    if (mode === 'EXTENDED' && !extendedOk) {
+      // Le chargement des plugins n'a pas pu être prouvé ET le contexte
+      // WebView existait : on échoue, la CI doit être rouge.
+      throw extendedErr;
+    }
+  } finally {
+    await browser.deleteSession();
+  }
+};
+
+run().catch((err) => {
+  console.error('[e2e-android] ÉCHEC :', err && err.message ? err.message : err);
+  process.exit(1);
+});
