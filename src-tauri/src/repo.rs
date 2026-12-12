@@ -182,17 +182,49 @@ fn http_client() -> Result<reqwest::Client, String> {
 }
 
 /// Resolves a repo.json to the flat, filtered list of plugin descriptors.
+/// GET avec retries : les runners CI essuient des 429 de
+/// raw.githubusercontent.com (IP partagées) ; on retente avec backoff court.
+/// Les 429/5xx et les erreurs réseau sont retentés ; les 4xx définitifs non.
+async fn get_with_retries(
+    client: &reqwest::Client,
+    url: &str,
+    attempts: u32,
+) -> Result<reqwest::Response, String> {
+    let backoff = [2u64, 4, 8];
+    let mut last = String::new();
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(
+                backoff[((attempt - 1) as usize).min(backoff.len() - 1)],
+            ))
+            .await;
+        }
+        match client.get(url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.as_u16() == 429 || status.is_server_error() {
+                    last = format!("{url}: HTTP {status}");
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                last = format!("{url}: {e}");
+                continue;
+            }
+        }
+    }
+    Err(format!("after {attempts} attempts: {last}"))
+}
+
 async fn resolve_repo(
     client: &reqwest::Client,
     repo_url: &str,
     languages: &[String],
     types: &[MediaKind],
 ) -> Result<Vec<PluginDescriptor>, String> {
-    let manifest: RepoManifest = client
-        .get(repo_url)
-        .send()
-        .await
-        .map_err(|e| format!("error fetching repo.json at {repo_url}: {e}"))?
+    let manifest: RepoManifest = get_with_retries(client, repo_url, 3)
+        .await?
         .json()
         .await
         .map_err(|e| format!("error parsing repo.json at {repo_url}: {e}"))?;
@@ -203,7 +235,7 @@ async fn resolve_repo(
 
     let mut out = Vec::new();
     for list_url in manifest.plugin_lists {
-        let plugins: Vec<PluginDescriptor> = match client.get(&list_url).send().await {
+        let plugins: Vec<PluginDescriptor> = match get_with_retries(client, &list_url, 3).await {
             Ok(resp) => match resp.json().await {
                 Ok(parsed) => parsed,
                 Err(e) => {
@@ -245,6 +277,12 @@ async fn resolve_repo_cached(
         }
     }
     let fresh = resolve_repo(client, repo_url, languages, types).await?;
+    if fresh.is_empty() {
+        // Ne pas cacher un résultat vide : le prochain appel re-tentera le
+        // réseau (les 429 de raw.githubusercontent.com sont transitoires).
+        log::warn!("résultat vide pour {repo_url} : non mis en cache");
+        return Ok(fresh);
+    }
     write_cache(cache_path, repo_url, &fresh);
     Ok(fresh)
 }
@@ -297,11 +335,8 @@ pub async fn repo_install_plugin(
 }
 
 async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result<(), String> {
-    let bytes = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("error downloading {url}: {e}"))?
+    let bytes = get_with_retries(client, url, 3)
+        .await?
         .error_for_status()
         .map_err(|e| format!("bad status for {url}: {e}"))?
         .bytes()
