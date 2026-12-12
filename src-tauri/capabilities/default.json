@@ -18,6 +18,27 @@
     "shell:allow-open",
     "fs:allow-app-read",
     "fs:allow-app-write",
-    "http:default"
+    "http:default",
+    "log:default",
+    "allow-native-platform",
+    "allow-native-version",
+    "allow-devtools-open",
+    "allow-native-check-update",
+    "allow-native-install-update",
+    "allow-repo-list-plugins",
+    "allow-repo-install-plugin",
+    "allow-repo-install-all",
+    "allow-repo-installed-plugins",
+    "allow-repo-remove-plugin",
+    "allow-repo-remove-repo",
+    "allow-jvm-bridge-health",
+    "allow-jvm-invoke-plugin",
+    "allow-jvm-search-plugins",
+    "allow-jvm-load-links",
+    "allow-torrent-add",
+    "allow-torrent-stream-url",
+    "allow-mpv-play",
+    "allow-play-with-audio",
+    "allow-probe-audio-tracks"
   ]
 }

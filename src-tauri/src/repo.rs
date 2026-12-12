@@ -207,12 +207,12 @@ async fn resolve_repo(
             Ok(resp) => match resp.json().await {
                 Ok(parsed) => parsed,
                 Err(e) => {
-                    tracing::warn!("skipping {list_url}: parse error {e}");
+                    log::warn!("liste {list_url} ignorée : erreur de parsing {e}");
                     continue;
                 }
             },
             Err(e) => {
-                tracing::warn!("skipping {list_url}: network error {e}");
+                log::warn!("liste {list_url} ignorée : erreur réseau {e}");
                 continue;
             }
         };
@@ -240,7 +240,7 @@ async fn resolve_repo_cached(
 ) -> Result<Vec<PluginDescriptor>, String> {
     if !force {
         if let Some(hit) = read_cache(cache_path, repo_url) {
-            tracing::debug!("repo cache hit for {repo_url} ({} plugins)", hit.len());
+            log::debug!("cache dépôt atteint pour {repo_url} ({} plugins)", hit.len());
             return Ok(hit);
         }
     }
@@ -310,6 +310,10 @@ async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result
     if bytes.len() < 1024 {
         return Err(format!("{url} returned only {} bytes (not a .cs3)", bytes.len()));
     }
+    // CHANTIER 1 : chaque requête réseau est tracée dans app.log — c'est la
+    // preuve, dans l'artefact CI, que la synchronisation émet bien ses
+    // téléchargements (repo.json, plugins.json, .cs3).
+    log::info!("téléchargé {url} -> {} ({} octets)", dest.display(), bytes.len());
     std::fs::write(dest, &bytes).map_err(|e| format!("error writing {}: {e}", dest.display()))
 }
 
