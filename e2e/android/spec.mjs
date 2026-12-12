@@ -123,7 +123,10 @@ const run = async () => {
       let lastHeading = '';
       const t0 = Date.now();
       while (Date.now() - t0 < SYNC_TIMEOUT_MS) {
-        const heading = await browser.$('[data-testid="sources-count"], h2', { strict: false });
+        const heading = await browser.$(
+          '(//h2[contains(normalize-space(text()), "Sources prêtes")])[1]',
+          { strict: false },
+        );
         if (await heading.isExisting()) {
           lastHeading = (await heading.getText()).trim();
           const m = lastHeading.match(/\((\d+)\)/);
@@ -136,7 +139,7 @@ const run = async () => {
       }
       assert.ok(installed > 0, `aucune source après attente (dernier titre : « ${lastHeading} »)`);
       // « non écrasé » : l'élément est affiché et a une hauteur exploitable.
-      const heading = await browser.$('[data-testid="sources-count"], h2', { strict: false });
+      const heading = await browser.$('(//h2[contains(normalize-space(text()), "Sources prêtes")])[1]', { strict: false });
       const size = await heading.getSize();
       assert.ok(size.height > 5, `titre Sources écrasé (hauteur ${size.height}px)`);
       await shot('02-extensions');

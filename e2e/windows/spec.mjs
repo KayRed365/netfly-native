@@ -140,13 +140,17 @@ const run = async () => {
     await syncBtn.click();
     console.log('[e2e-windows] synchronisation déclenchée');
 
-    // 6. « Sources prête (N) » avec N > 0 — la preuve que les commandes
-    //    Rust passent l'ACL et téléchargent les .cs3.
+    // 6. « Sources prêtes (N) » avec N > 0 — la preuve que les commandes
+    //    Rust passent l'ACL et téléchargent les .cs3. La page contient
+    //    plusieurs h2 (le premier est « Dépôts ») : viser le TEXTE du titre.
     let installed = -1;
     let lastHeading = '';
     const t0 = Date.now();
     while (Date.now() - t0 < SYNC_TIMEOUT_MS) {
-      const heading = await browser.$('[data-testid="sources-count"], h2', { strict: false });
+      const heading = await browser.$(
+        '(//h2[contains(normalize-space(text()), "Sources prêtes")])[1]',
+        { strict: false },
+      );
       if (await heading.isExisting()) {
         lastHeading = await textOf(heading);
         const m = lastHeading.match(/\((\d+)\)/);
