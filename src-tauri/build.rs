@@ -38,6 +38,7 @@ fn main() {
             "jvm_invoke_plugin",
             "jvm_search_plugins",
             "jvm_load_links",
+            "jvm_extract_url",
             // torrent + lecture
             "torrent_add",
             "torrent_stream_url",
