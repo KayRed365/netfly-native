@@ -111,16 +111,30 @@ jobs:
           {
             echo "=== STEP: gradle patch (jitpack) ==="
             python3 - <<'PY'
-          import sys
+          import os, subprocess, sys
+          ver = 'master-5024ace292-1'
+          base = 'https://jitpack.io/com/github/recloudstream/cloudstream/library-android/' + ver
+          d = os.path.expanduser('~/.m2/repository/com/github/recloudstream/cloudstream/library-android/' + ver)
+          os.makedirs(d, exist_ok=True)
+          aar, pom = d + '/library-android-%s.aar' % ver, d + '/library-android-%s.pom' % ver
+          if not os.path.exists(aar):
+              subprocess.run(['curl', '-fL', '--retry', '6', '--retry-all-errors', '--retry-delay', '10', '-o', aar,
+                              base + '/library-android-%s.aar' % ver], check=True)
+          if not os.path.exists(pom):
+              subprocess.run(['curl', '-fL', '--retry', '6', '--retry-all-errors', '--retry-delay', '10', '-o', pom + '.tmp',
+                              base + '/library-android-%s.pom' % ver], check=True)
+              # Le POM jitpack d'un build master se declare master-SNAPSHOT :
+              # gradle refuse ('inconsistent module metadata'). On epingile.
+              s = open(pom + '.tmp', encoding='utf-8').read().replace('master-SNAPSHOT', ver)
+              open(pom, 'w', encoding='utf-8').write(s)
+              os.remove(pom + '.tmp')
+          print('library-android installe en m2 local, version epinglee')
           p = 'src-tauri/gen/android/build.gradle.kts'
           s = open(p, encoding='utf-8').read()
           if 'jitpack.io' not in s:
-              # Bloc allprojects SUPPLEMENTAIRE en fin de fichier : les blocs
-              # allprojects se fusionnent, donc pas besoin d'ancrer sur le
-              # premier mavenCentral() (qui est dans buildscript !).
-              s += '\nallprojects {\n    repositories {\n        maven(url = "https://jitpack.io")\n    }\n}\n'
-          open(p, 'w', encoding='utf-8').write(s)
-          print('jitpack patch OK (allprojects append)')
+              s += '\nallprojects {\n    repositories {\n        mavenLocal()\n        maven(url = "https://jitpack.io")\n    }\n}\n'
+              open(p, 'w', encoding='utf-8').write(s)
+          print('jitpack+mavenLocal patch OK')
           PY
           } 2>&1 | tee -a "$LOG"
       - name: Warm Gradle dependency cache (best effort, never fails the job)
