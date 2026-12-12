@@ -1,0 +1,215 @@
+name: e2e-android
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: "APK E2E (debug, x86_64 pour l'émulateur)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      RUST_BACKTRACE: "1"
+      LOG: ${{ github.workspace }}/apk-e2e.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Resolve Android SDK, NDK (x86_64)
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            NDK="${ANDROID_NDK_LATEST_HOME:-}"
+            if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then NDK="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -n 1)"; fi
+            BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            test -x "$BIN/llvm-ar"
+            mkdir -p "$HOME/.local/bin"
+            for t in ar ranlib nm strip objcopy; do ln -sf "$BIN/llvm-$t" "$HOME/.local/bin/x86_64-linux-android-$t"; done
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"; echo "$BIN" >> "$GITHUB_PATH"
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"; echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+            echo "AR_x86_64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+            echo "RANLIB_x86_64_linux_android=$BIN/llvm-ranlib" >> "$GITHUB_ENV"
+            echo "CC_x86_64_linux_android=$BIN/x86_64-linux-android24-clang" >> "$GITHUB_ENV"
+            echo "CXX_x86_64_linux_android=$BIN/x86_64-linux-android24-clang++" >> "$GITHUB_ENV"
+          } 2>&1 | tee -a "$LOG"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: npm install + dist
+        shell: bash
+        run: |
+          set -o pipefail
+          npm install --no-audit --no-fund 2>&1 | tail -n 5 | tee -a "$LOG"
+          npm run build 2>&1 | tail -n 5 | tee -a "$LOG"
+      - name: Icônes (offline, scripts/make_icon.py)
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/make_icon.py
+          npx tauri icon app-icon.png 2>&1 | tail -n 5 | tee -a "$LOG"
+      - name: Tauri Android init
+        shell: bash
+        run: |
+          set -o pipefail
+          rm -rf src-tauri/gen/android
+          npx tauri android init --ci 2>&1 | tail -n 10 | tee -a "$LOG"
+      - name: Gradle warm-up (best effort)
+        continue-on-error: true
+        shell: bash
+        run: |
+          cd src-tauri/gen/android && chmod +x gradlew
+          ./gradlew help --refresh-dependencies 2>&1 | tail -n 20 | tee -a "$LOG" || true
+      - name: Icônes -> res Android
+        shell: bash
+        run: |
+          RES=src-tauri/gen/android/app/src/main/res
+          if [ -d src-tauri/icons/android ]; then cp -r src-tauri/icons/android/* "$RES"/ || true; fi
+          find "$RES" -path '*mipmap-anydpi*' -name 'ic_launcher*.xml' -print -delete || true
+      - name: Restreindre les ABIs a x86_64 (émulateur)
+        shell: bash
+        run: |
+          set -o pipefail
+          F=src-tauri/gen/android/app/build.gradle.kts
+          python3 - "$F" <<'PY' | tee -a "$LOG"
+          import re, sys
+          p=sys.argv[1]; s=open(p,encoding="utf-8").read()
+          if "abiFilters" in s:
+              print("abiFilters déjà présent")
+          else:
+              m=re.search(r"defaultConfig\s*\{",s)
+              i=m.end(); s=s[:i]+'\n        ndk { abiFilters += listOf("x86_64") }'+s[i:]
+              open(p,"w",encoding="utf-8").write(s); print("abiFilters x86_64 injecté")
+          PY
+          grep -n 'abiFilters' "$F"
+      - name: Build APK (debug)
+        shell: bash
+        run: |
+          set -o pipefail
+          npx tauri android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"
+          find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; | tee -a "$LOG"
+      - name: Collecte l'APK
+        shell: bash
+        run: |
+          set -o pipefail
+          APK="$(find src-tauri/gen/android -type f -name '*debug*.apk' | head -n1)"
+          [ -z "$APK" ] && APK="$(find src-tauri/gen/android -type f -name '*.apk' | head -n1)"
+          [ -z "$APK" ] && { echo "::error::aucun APK produit"; tail -n 60 "$LOG"; exit 1; }
+          cp "$APK" netfly-e2e.apk
+          ls -lh netfly-e2e.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netfly-e2e-apk
+          path: netfly-e2e.apk
+          retention-days: 3
+          if-no-files-found: error
+      - name: Build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-e2e-build-log
+          path: apk-e2e.log
+          retention-days: 3
+          if-no-files-found: warn
+
+  e2e:
+    name: "E2E APK : lancement + ToS + pas de crash (Appium)"
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/download-artifact@v4
+        with:
+          name: netfly-e2e-apk
+      - name: Vérifie KVM
+        run: |
+          echo "KVM : $(ls /dev/kvm 2>/dev/null || echo ABSENT)"
+          ls /dev/kvm
+      - name: E2E sur l'émulateur
+        uses: reactivecircus/android-emulator-runner@v3
+        env:
+          NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -camera-front none -camera-back none
+          disable-animations: true
+          script: |
+            set -o pipefail
+            mkdir -p e2e/android/out out
+            echo "== device =="; adb devices -l
+
+            # Appium + pilote UiAutomator2
+            npm install --no-save --no-audit --no-fund appium appium-uiautomator2-driver webdriverio
+            npx appium driver install uiautomator2 --source npm || true
+            npx appium --relaxed-security > out/appium.log 2>&1 &
+            APPIUM_PID=$!
+            for i in $(seq 1 30); do
+              curl -s -o /dev/null http://127.0.0.1:4723/status && break
+              sleep 2
+            done
+            curl -s http://127.0.0.1:4723/status || { echo "::error::appium injoignable"; cat out/appium.log; exit 1; }
+
+            node e2e/android/spec.mjs
+            RESULT=$?
+
+            # L'application doit toujours être vivante.
+            if ! adb shell pidof ai.netfly.app; then
+              echo "::error::le process Netfly a disparu (crash)"
+              RESULT=1
+            fi
+
+            # Crash natif ? (Rust/Panics/AndroidRuntime)
+            adb logcat -d -v time > out/logcat.txt
+            if grep -E "FATAL EXCEPTION|Force finishing activity ai.netfly.app|ai\.netfly\.app.*AndroidRuntime" out/logcat.txt; then
+              echo "::error::crash détecté dans logcat"
+              RESULT=1
+            fi
+
+            # CHANTIER 1 : app.log depuis l'appareil (build debug -> run-as).
+            adb shell run-as ai.netfly.app sh -c 'find . -name "app.log" 2>/dev/null' | head -3 | while read -r f; do
+              [ -n "$f" ] && adb shell run-as ai.netfly.app cat "${f#./}" > "out/$(basename "$f")" || true
+            done
+            [ -f out/app.log ] || echo "app.log introuvable via run-as" | tee out/app.log.absent
+
+            adb exec-out screencap -p > out/final-screen.png || true
+            cp e2e/android/out/*.png out/ 2>/dev/null || true
+            kill $APPIUM_PID 2>/dev/null || true
+            ls -la out
+            exit $RESULT
+      - name: Upload artefacts (app.log, logcat, captures)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-android-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+          retention-days: 14
+          if-no-files-found: warn

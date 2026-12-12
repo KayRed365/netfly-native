@@ -1,0 +1,93 @@
+name: e2e-windows
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-win-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  exe:
+    name: "E2E EXE : ToS + synchronisation plugins (tauri-driver)"
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      RUST_BACKTRACE: "1"
+      NETFLY_EXE: src-tauri/target/debug/netfly-native.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # generate_context! embarque ../dist : le frontend doit être construit
+      # avant cargo build, même si la fenêtre charge l'URL Railway.
+      - name: Frontend (dist)
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Cargo build (debug, custom-protocol)
+        shell: bash
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+
+      - name: Install tauri-driver
+        shell: bash
+        run: cargo install tauri-driver --locked
+
+      - name: Install WebdriverIO
+        shell: bash
+        run: npm install --no-save --no-audit --no-fund webdriverio
+
+      - name: Start tauri-driver (4444)
+        shell: bash
+        run: |
+          tauri-driver > driver.log 2>&1 &
+          echo "tauri-driver started"
+          for i in $(seq 1 45); do
+            if curl -s -o /dev/null http://127.0.0.1:4444/status; then
+              echo "driver prêt après ${i}0s-ish"; break
+            fi
+            sleep 2
+          done
+          curl -s http://127.0.0.1:4444/status || { echo "::error::tauri-driver injoignable"; cat driver.log || true; exit 1; }
+
+      - name: Run E2E test
+        shell: bash
+        run: node e2e/windows/spec.mjs
+
+      - name: "Collecte des logs (artefact app.log, CHANTIER 1)"
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          # tauri-plugin-log LogDir sur Windows : %APPDATA%\Netfly\logs\app.log
+          LOGDIR="${APPDATA//\\//}/Netfly/logs"
+          echo "== ${LOGDIR} =="
+          ls -la "$LOGDIR" 2>/dev/null || echo "(dossier de logs absent)"
+          [ -f "$LOGDIR/app.log" ] && cp "$LOGDIR/app.log" out/app.log || echo "app.log absent" | tee out/app.log.absent
+          CRASH="${TEMP//\\//}/netfly-crash.log"
+          [ -f "$CRASH" ] && cp "$CRASH" out/netfly-crash.log || true
+          [ -f driver.log ] && cp driver.log out/
+          ls -la out
+
+      - name: Upload artefacts (app.log, driver.log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-windows-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+          retention-days: 14
+          if-no-files-found: warn
