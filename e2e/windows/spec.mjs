@@ -85,12 +85,17 @@ const run = async () => {
     const tos = await findByTextOrSelector(browser, '[data-testid="tos-checkbox"]', 'Bienvenue sur Netfly', 60_000);
     await tos.waitForDisplayed({ timeout: 60_000 });
 
-    // 2. Acceptation (coche + bouton). Le testid est prioritaire ; à défaut,
-    //    la première checkbox visible de la page ToS est cochée explicitement.
+    // 2. Coche la checkbox ToS : le testid est prioritaire ; sinon la première
+    //    checkbox visible de la page (cliquer le titre ne la bascule pas).
+    //    Puis le bouton « Accepter et continuer » (activé une fois cochée).
+    let checked = false;
+    const cbByTestId = await browser.$('[data-testid="tos-checkbox"]');
     try {
-      await tos.waitForDisplayed({ timeout: 10_000 });
-      await tos.click();
-    } catch {
+      await cbByTestId.waitForDisplayed({ timeout: 8_000 });
+      await cbByTestId.click();
+      checked = true;
+    } catch { /* testid absent ou non affiché */ }
+    if (!checked) {
       const cb = await browser.$('input[type="checkbox"]');
       await cb.waitForDisplayed({ timeout: 15_000 });
       await cb.click();

@@ -104,11 +104,16 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          # tauri-plugin-log LogDir sur Windows : %APPDATA%\Netfly\logs\app.log
-          LOGDIR="${APPDATA//\\//}/Netfly/logs"
-          echo "== ${LOGDIR} =="
-          ls -la "$LOGDIR" 2>/dev/null || echo "(dossier de logs absent)"
-          [ -f "$LOGDIR/app.log" ] && cp "$LOGDIR/app.log" out/app.log || echo "app.log absent" | tee out/app.log.absent
+          # tauri-plugin-log LogDir = app_log_dir = {identifier}/logs :
+          # chercher ai.netfly.app (réel) et Netfly (ticket) sous %APPDATA%.
+          for d in "${APPDATA//\\//}/ai.netfly.app/logs" "${APPDATA//\\//}/Netfly/logs"; do
+            if [ -f "$d/app.log" ]; then
+              echo "== $d =="
+              cp "$d/app.log" out/app.log
+              break
+            fi
+          done
+          [ -f out/app.log ] || echo "app.log absent" | tee out/app.log.absent
           CRASH="${TEMP//\\//}/netfly-crash.log"
           [ -f "$CRASH" ] && cp "$CRASH" out/netfly-crash.log || true
           [ -f driver.log ] && cp driver.log out/
