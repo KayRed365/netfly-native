@@ -149,31 +149,43 @@ def write_init_script():
         if os.path.exists(stale_path):
             os.remove(stale_path)
     init = os.path.join(gradle_dir, 'init.gradle')
-    groovy = (
-        "// Écrit par scripts/android_gradle_patch.py (build-apk / e2e-android).\n"
-        "// 1. Dépôts : mavenLocal (library-android épinglé) + jitpack, injectés au\n"
-        "//    niveau settings pour toutes les invocations Gradle.\n"
-        "gradle.settingsEvaluated { settings ->\n"
-        "    settings.dependencyResolutionManagement {\n"
-        "        repositories {\n"
-        "            mavenLocal()\n"
-        "            maven { url 'https://jitpack.io' }\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-        "\n"
-        "// 2. Force le Kotlin Gradle Plugin sur " + KVER + " : le template Tauri\n"
-        "//    épingle 2.2.10 et le CLI le ré-écrit à chaque build ; library-android\n"
-        "//    est compilée avec Kotlin " + KVER + " (metadata 2.4.0 illisible par 2.2.x).\n"
-        "gradle.projectsLoaded {\n"
-        "    rootProject.buildscript.configurations.all { configuration ->\n"
-        "        configuration.resolutionStrategy {\n"
-        "            force 'org.jetbrains.kotlin:kotlin-gradle-plugin:" + KVER + "'\n"
-        "            force 'org.jetbrains.kotlin:kotlin-gradle-plugin-api:" + KVER + "'\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    )
+    groovy = """// Écrit par scripts/android_gradle_patch.py (build-apk / e2e-android).
+// 1. Dépôts : mavenLocal (library-android épinglé) + jitpack, injectés au
+//    niveau settings pour toutes les invocations Gradle.
+gradle.settingsEvaluated { settings ->
+    settings.dependencyResolutionManagement {
+        repositories {
+            mavenLocal()
+            maven { url 'https://jitpack.io' }
+        }
+    }
+}
+
+// 2. Force le Kotlin Gradle Plugin sur @@KVER@@ sur le buildscript de
+//    TOUS les projets (le template Tauri épingle 2.2.10 et le CLI le
+//    ré-écrit à chaque build) ; library-android est compilée avec
+//    Kotlin @@KVER@@ (metadata 2.4.0 illisible par 2.2.x).
+gradle.projectsLoaded {
+    println 'NETFLY-INIT: projectsLoaded — force KGP @@KVER@@'
+    rootProject.allprojects { proj ->
+        proj.buildscript.configurations.all { configuration ->
+            configuration.resolutionStrategy {
+                force 'org.jetbrains.kotlin:kotlin-gradle-plugin:@@KVER@@'
+                force 'org.jetbrains.kotlin:kotlin-gradle-plugin-api:@@KVER@@'
+            }
+        }
+    }
+    // Pré-résolution du classpath root : le force s'applique dès la première
+    // configuration + réchauffe le cache modules (Maven Central répond 429
+    // aux runners GitHub).
+    rootProject.buildscript.configurations.classpath.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+        def id = artifact.moduleVersion.id
+        if (id.group.startsWith('org.jetbrains.kotlin')) {
+            println 'NETFLY-INIT resolved: ' + id
+        }
+    }
+}
+""".replace('@@KVER@@', KVER)
     with open(init, 'w', encoding='utf-8') as fh:
         fh.write(groovy)
     print('init script écrit :', init)
@@ -190,15 +202,28 @@ def write_settings_stub():
     generate_gradle_files réécrit le vrai fichier pendant la compile Rust.
     """
     p = os.path.join(GEN_ANDROID, 'tauri.settings.gradle')
-    if os.path.exists(p):
-        return
-    with open(p, 'w', encoding='utf-8') as fh:
-        fh.write(
-            '// Stub écrit par scripts/android_gradle_patch.py : permet au warm-up\n'
-            '// (4 tentatives) de configurer buildSrc et de pré-résoudre kotlin-dsl.\n'
-            '// generate_gradle_files réécrit ce fichier pendant la compile Rust.\n'
-        )
-    print('stub tauri.settings.gradle écrit')
+    if not os.path.exists(p):
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write(
+                '// Stub écrit par scripts/android_gradle_patch.py : permet au warm-up\n'
+                '// (4 tentatives) de configurer buildSrc et de pré-résoudre kotlin-dsl.\n'
+                '// generate_gradle_files réécrit ce fichier pendant la compile Rust.\n'
+            )
+        print('stub tauri.settings.gradle écrit')
+    # Second fichier généré par generate_gradle_files : appliqué par
+    # app/build.gradle.kts (ligne ~83). Sans lui le warm-up échoue au
+    # configure de :app avant d'avoir pré-résolu les dépendances.
+    app_stub = os.path.join(GEN_ANDROID, 'app', 'tauri.build.gradle.kts')
+    if not os.path.exists(app_stub):
+        os.makedirs(os.path.dirname(app_stub), exist_ok=True)
+        with open(app_stub, 'w', encoding='utf-8') as fh:
+            fh.write(
+                '// Stub écrit par scripts/android_gradle_patch.py : permet au warm-up\n'
+                '// de configurer :app. generate_gradle_files réécrit ce fichier avec\n'
+                '// les vraies dépendances (lifecycle-process, tauri-android...) pendant\n'
+                '// la compile Rust.\n'
+            )
+        print('stub app/tauri.build.gradle.kts écrit')
 
 
 def bump_files():
@@ -291,9 +316,11 @@ def install_shim():
         '# peut re-générer les fichiers Gradle entre deux invocations — on\n'
         '# ré-applique les bumps (Kotlin %s / compileSdk %s) avant chaque\n'
         '# invocation de Gradle.\n'
-        'python3 "%s" --bump-only >/dev/null 2>&1 || true\n'
+        'python3 "%s" --bump-only >> "%s" 2>&1 || true\n'
         'exec "%s" "$@"\n'
-    ) % (KVER, COMPILE_SDK, os.path.abspath(__file__), os.path.abspath(real))
+    ) % (KVER, COMPILE_SDK, os.path.abspath(__file__),
+         os.environ.get('LOG', os.path.join(GEN_ANDROID, '.bump-only.log')),
+         os.path.abspath(real))
     with open(gw, 'w', encoding='utf-8') as fh:
         fh.write(shim)
     os.chmod(gw, 0o755)
