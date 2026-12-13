@@ -34,6 +34,19 @@ for i in $(seq 1 60); do
 done
 curl -s http://127.0.0.1:4723/status || { echo "::error::appium injoignable"; cat "$OUT/appium.log"; exit 1; }
 
+# QA 2026-12 : attendre le boot COMPLET (sys.boot_completed) + un temps de
+# settle. Les sessions uiautomator2 meurent (« instrumentation process is not
+# running ») quand la spec démarre pendant que l'émulateur finit encore
+# d'initialiser ses services (runners sans GPU).
+for i in $(seq 1 60); do
+  [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+  sleep 2
+done
+sleep 20
+adb shell settings put global window_animation_scale 0.0
+adb shell settings put global transition_animation_scale 0.0
+adb shell settings put global animator_duration_scale 0.0
+
 node e2e/android/spec.mjs
 RESULT=$?
 
