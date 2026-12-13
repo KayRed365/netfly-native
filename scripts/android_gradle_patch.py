@@ -50,6 +50,12 @@ PLUGINS_DIR = os.path.join(REPO_ROOT, 'src-tauri', 'plugins')
 # == kotlin-stdlib résolu par le POM library-android (metadata 2.4.0) ==
 KVER = '2.4.0'
 COMPILE_SDK = '37'
+# AGP 9.6.0-alpha05 embarque kotlin-gradle-plugin 2.4.20 (>= 2.4 requis par
+# library-android). AGP 9.5.x embarque 2.2.10 et c'est CETTE instance qui
+# compile les sources Kotlin (builtInKotlin=false déprécié/ignoré) — d'où les
+# erreurs « metadata is 2.4.0, expected version is 2.2.0 » (runs CI
+# 49065412407 / 49069117419). On monte AGP.
+AGP_VER = '9.6.0-alpha05'
 
 LIB_GROUP = 'com.github.recloudstream.cloudstream'
 LIB_ART = 'library-android'
@@ -73,6 +79,13 @@ _KOTLIN_SUBS = [
 
 # compileSdk : Kotlin DSL (`compileSdk = 36`) et Groovy (`compileSdkVersion 36`).
 # On ne remonte jamais vers le bas : seule une valeur < 37 est relevée.
+_AGP_SUBS = [
+    # buildscript classpath("com.android.tools.build:gradle:9.5.2") (root)
+    # et buildSrc implementation("com.android.tools.build:gradle:9.5.2")
+    (re.compile(r'(com\.android\.tools\.build:gradle:)[0-9][0-9A-Za-z.\-]*'),
+     lambda m: m.group(1) + AGP_VER),
+]
+
 _COMPILE_SDK_SUBS = [
     (re.compile(r'\b(compileSdk)\s*=\s*"?(3[0-6]|[12][0-9])\b"?'),
      lambda m: m.group(1) + ' = ' + COMPILE_SDK),
@@ -174,15 +187,6 @@ gradle.projectsLoaded {
                 force 'org.jetbrains.kotlin:kotlin-gradle-plugin-api:@@KVER@@'
             }
         }
-        // AGP 9.5.2 tire transitivement kotlin-gradle-plugin 2.2.10 (runtime)
-        // et l'applique aux modules qui ont des sources Kotlin : le compilateur
-        // reel vient de la configuration kotlinCompilerClasspath du projet.
-        proj.configurations.matching { it.name == 'kotlinCompilerClasspath' }.all { configuration ->
-            configuration.resolutionStrategy {
-                force 'org.jetbrains.kotlin:kotlin-compiler-embeddable:@@KVER@@'
-                force 'org.jetbrains.kotlin:kotlin-compiler:@@KVER@@'
-            }
-        }
     }
     // Preuve de la version réellement résolue : listener afterResolve (pas de
     // pré-résolution eager — résoudre le classpath AVANT l'évaluation du
@@ -247,7 +251,7 @@ def bump_files():
         with open(gp, encoding='utf-8', errors='ignore') as fh:
             gs = fh.read()
         orig = gs
-        for rx, sub in _KOTLIN_SUBS + _COMPILE_SDK_SUBS:
+        for rx, sub in _KOTLIN_SUBS + _AGP_SUBS + _COMPILE_SDK_SUBS:
             gs = rx.sub(sub, gs)
         if gs != orig:
             with open(gp, 'w', encoding='utf-8') as fh:
