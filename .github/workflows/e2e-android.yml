@@ -100,7 +100,17 @@ jobs:
         shell: bash
         run: |
           cd src-tauri/gen/android && chmod +x gradlew
-          ./gradlew help --refresh-dependencies 2>&1 | tail -n 20 | tee -a "$LOG" || true
+          # 4 tentatives + sleeps : Maven Central repond 429 aux runners GitHub ;
+          # la fenetre de throttling dure 1-2 min, le pre-telechargement des
+          # deps buildSrc (kotlin-dsl -> kotlin-stdlib 2.4.21) doit s'etaler.
+          for attempt in 1 2 3 4; do
+            echo "--- gradle warm-up attempt $attempt/4 ---" | tee -a "$LOG"
+            if ./gradlew help --refresh-dependencies 2>&1 | tail -n 20 | tee -a "$LOG"; then
+              break
+            fi
+            sleep $((attempt * 25))
+          done
+          true
       - name: Icônes -> res Android
         shell: bash
         run: |
@@ -136,7 +146,7 @@ jobs:
             if npx -y @tauri-apps/cli@2.13.0 android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"; then
               break
             fi
-            sleep $((attempt * 30))
+            sleep $((attempt * 45))
           done
           find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; | tee -a "$LOG"
       - name: Collecte l'APK
