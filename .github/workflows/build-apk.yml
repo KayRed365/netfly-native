@@ -269,16 +269,30 @@ jobs:
           V="$(node -p "require('./package.json').version")"
           gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do gh release delete-asset native-latest "$name" --yes || true; done
       - name: Upload to Cloudflare R2 (primary)
-        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_ENDPOINT != ''
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_API_TOKEN != ''
         continue-on-error: true
         shell: bash
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
+          R2_API_TOKEN: ${{ secrets.R2_API_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
         run: |
-          for f in out/*.apk; do aws s3 cp "$f" "s3://${R2_BUCKET}/android/$(basename "$f")" --endpoint-url "$R2_ENDPOINT" --content-type application/vnd.android.package-archive; done
-          [ -f out/latest-android.json ] && aws s3 cp out/latest-android.json "s3://${R2_BUCKET}/latest-android.json" --endpoint-url "$R2_ENDPOINT" --content-type application/json --cache-control "no-cache"
+          API="https://api.cloudflare.com/client/v4/accounts/${R2_ACCOUNT_ID}/r2/buckets/${R2_BUCKET}/objects"
+          for f in out/*.apk; do
+            key="android/$(basename "$f")"
+            code=$(curl -s -o /tmp/r2resp.json -w "%{http_code}" -X PUT \
+              -H "Authorization: Bearer ${R2_API_TOKEN}" \
+              -H "Content-Type: application/vnd.android.package-archive" \
+              --data-binary @"$f" "${API}/${key}")
+            echo "R2 PUT ${key} -> HTTP ${code}"; head -c 240 /tmp/r2resp.json || true; echo
+            [ "$code" != "200" ] && echo "!! upload R2 en echec pour ${key}" || true
+          done
+          if [ -f out/latest-android.json ]; then
+            code=$(curl -s -o /tmp/r2resp.json -w "%{http_code}" -X PUT \
+              -H "Authorization: Bearer ${R2_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data-binary @out/latest-android.json "${API}/latest-android.json")
+            echo "R2 PUT latest-android.json -> HTTP ${code}"; head -c 240 /tmp/r2resp.json || true
+          fi
       - name: Always publish the build log as an artifact
         if: always()
         continue-on-error: true
