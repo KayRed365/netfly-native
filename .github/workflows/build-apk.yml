@@ -148,31 +148,40 @@ jobs:
               open(pom, 'w', encoding='utf-8').write(s)
               os.remove(pom + '.tmp')
           print('library-android installe en m2 local, version epinglee')
-          # Kotlin UNIFIÉ 2.4.21 partout (buildscript, buildSrc, plugins) :
-          # library-android expose des métadonnées 2.4.0 — le compilateur 2.2.0
-          # d'un sous-module ne peut même plus lire kotlin-stdlib (les symboles
-          # de base deviennent 'Unresolved reference').
-          import glob, re
+          # SHIM gradlew : si le CLI re-rend les fichiers gradle au build (il
+          # peut), le bump Kotlin serait écrasé — on ré-applique le bump à
+          # CHAQUE invocation gradle avant d'exécuter le vrai gradlew.
+          import glob, re as _re
           KVER = '2.4.21'
-          for gp in (glob.glob('src-tauri/gen/android/**/*.gradle.kts', recursive=True)
-                     + glob.glob('src-tauri/gen/android/**/*.gradle', recursive=True)):
-              gs = open(gp, encoding='utf-8', errors='ignore').read()
-              gs2 = re.sub(r'(kotlin-gradle-plugin:)[0-9]+\.[0-9]+(\.[0-9]+)?', r'\g<1>' + KVER, gs)
-              gs2 = re.sub(r'(org\.jetbrains\.kotlin\.android"\) version ")[0-9]+\.[0-9]+(\.[0-9]+)?"', r'\g<1>' + KVER + '"', gs2)
-              if gs2 != gs:
-                  open(gp, 'w', encoding='utf-8').write(gs2)
-                  print('kotlin bump ->', KVER, ':', gp)
-          # Les dépôts project-level (allprojects, google+mavenCentral dans le
-          # template) PRIMENT sur les settings : avec PREFER_PROJECT, mes ajouts
-          # settings-level (init script) sont IGNORÉS pour :app et les plugins.
-          # => injecter mavenLocal + jitpack AUSSI au niveau project, dans
-          # l'ordre mavenLocal d'abord (le pom épinglé y est).
-          p = 'src-tauri/gen/android/build.gradle.kts'
-          s = open(p, encoding='utf-8').read()
-          if 'jitpack.io' not in s:
-              s += '\nallprojects {\n    repositories {\n        mavenLocal()\n        maven(url = "https://jitpack.io")\n    }\n}\n'
-              open(p, 'w', encoding='utf-8').write(s)
-          print('allprojects repos (project level) OK')
+          def bump_kotlin():
+              n = 0
+              for gp in (glob.glob('src-tauri/gen/android/**/*.gradle.kts', recursive=True)
+                         + glob.glob('src-tauri/gen/android/**/*.gradle', recursive=True)):
+                  gs = open(gp, encoding='utf-8', errors='ignore').read()
+                  gs2 = _re.sub(r'(kotlin-gradle-plugin:)[0-9]+\.[0-9]+(\.[0-9]+)?', r'\g<1>' + KVER, gs)
+                  gs2 = _re.sub(r'(kotlin\("android"\) version ")[0-9]+\.[0-9]+(\.[0-9]+)?"', r'\g<1>' + KVER + '"', gs2)
+                  if gs2 != gs:
+                      open(gp, 'w', encoding='utf-8').write(gs2)
+                      n += 1
+              return n
+          print('bump kotlin (patch step):', bump_kotlin(), 'fichier(s)')
+          gw = 'src-tauri/gen/android/gradlew'
+          real = gw + '.real'
+          if os.path.exists(gw) and not os.path.exists(real):
+              os.rename(gw, real)
+              shim = ('#!/bin/sh\n'
+                      'python3 - <<\'EOF\'\n'
+                      'import glob, re\n'
+                      'KVER = %r\n'
+                      'for gp in (glob.glob(\'src-tauri/gen/android/**/*.gradle.kts\', recursive=True) + glob.glob(\'src-tauri/gen/android/**/*.gradle\', recursive=True)):\n'
+                      '    gs = open(gp, encoding=\'utf-8\', errors=\'ignore\').read()\n'
+                      '    gs2 = re.sub(r\'(kotlin-gradle-plugin:)[0-9]+\\\\.[0-9]+(\\\\.[0-9]+)?\', r\\'\\g<1>\' + KVER, gs)\n'
+                      '    if gs2 != gs: open(gp, \'w\', encoding=\'utf-8\').write(gs2)\n'
+                      'EOF\n'
+                      'exec "%s.real" "$@"\n') % (KVER, os.path.abspath(gw))
+              open(gw, 'w').write(shim)
+              os.chmod(gw, 0o755)
+              print('gradlew shim installé')
           # Les dépôts du projet généré sont gérés au niveau SETTINGS
           # (dependencyResolutionManagement) : un bloc allprojects en project
           # level est ignoré. Un INIT SCRIPT gradle s'applique à TOUTES les
