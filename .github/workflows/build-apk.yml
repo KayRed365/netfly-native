@@ -256,7 +256,7 @@ jobs:
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const base=r2?r2+'/android/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));"
+          node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev').replace(/\/+$/,'');const base=r2+'/android/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));"
       - name: Publish to GitHub Release (mirror)
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
@@ -269,14 +269,26 @@ jobs:
           V="$(node -p "require('./package.json').version")"
           gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do gh release delete-asset native-latest "$name" --yes || true; done
       - name: Upload to Cloudflare R2 (primary)
-        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main' && env.R2_API_TOKEN != ''
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
         shell: bash
         env:
           R2_API_TOKEN: ${{ secrets.R2_API_TOKEN }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          GH_ADMIN_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
         run: |
-          API="https://api.cloudflare.com/client/v4/accounts/${R2_ACCOUNT_ID}/r2/buckets/${R2_BUCKET}/objects"
+          # Token R2 : secret du depot prioritaire, sinon coffre ZAI_WORKFLOWS
+          # (ZAI_CLOUDFARE) via GH_ADMIN_TOKEN — aucune valeur ne passe dans les logs.
+          if [ -z "${R2_API_TOKEN:-}" ] && [ -n "${GH_ADMIN_TOKEN:-}" ]; then
+            R2_API_TOKEN=$(curl -fsSL --max-time 30 \
+              -H "Authorization: Bearer ${GH_ADMIN_TOKEN}" \
+              -H "Accept: application/vnd.github.raw" \
+              "https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/ZAI_CLOUDFARE" 2>/dev/null | tr -d '[:space:]')
+          fi
+          ACCOUNT="${R2_ACCOUNT_ID:-73c26826d8d548710fc204fc1b123649}"
+          BUCKET="${R2_BUCKET:-netfly-releases}"
+          if [ -z "${R2_API_TOKEN:-}" ]; then echo "R2 indisponible ce run (pas de token) — upload fait hors CI"; exit 0; fi
+          API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/r2/buckets/${BUCKET}/objects"
           for f in out/*.apk; do
             key="android/$(basename "$f")"
             code=$(curl -s -o /tmp/r2resp.json -w "%{http_code}" -X PUT \
