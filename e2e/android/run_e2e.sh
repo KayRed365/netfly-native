@@ -51,9 +51,15 @@ if grep -E "FATAL EXCEPTION|Force finishing activity ai.netfly.app|ai\.netfly\.a
 fi
 
 # CHANTIER 1 : app.log depuis l'appareil (build debug -> run-as).
-adb shell run-as ai.netfly.app sh -c 'find . -name "app.log" 2>/dev/null' | head -3 | while read -r f; do
-  [ -n "$f" ] && adb shell run-as ai.netfly.app cat "${f#./}" > "$OUT/$(basename "$f")" || true
-done
+# Le chemin retourne par `find` traverse le piping adb avec des espaces et des
+# CRLF : on nettoie (tr -d '\r') et on protege la lecture (IFS= read -r).
+while IFS= read -r f; do
+  f="${f%$'\r'}"
+  [ -n "$f" ] || continue
+  case "$f" in
+    */app.log) adb shell run-as ai.netfly.app cat "${f#\./}" > "$OUT/$(basename "$f")" || true ;;
+  esac
+done < <(adb shell run-as ai.netfly.app sh -c 'find . -name app.log 2>/dev/null' | tr -d '\r' | head -3)
 [ -f "$OUT/app.log" ] || echo "app.log introuvable via run-as" | tee "$OUT/app.log.absent"
 
 adb exec-out screencap -p > "$OUT/final-screen.png" || true

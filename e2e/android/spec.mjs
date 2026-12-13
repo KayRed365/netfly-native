@@ -160,14 +160,49 @@ const run = async () => {
       //    une recherche sur les plugins installés renvoie des résultats, et
       //    loadLinks() sur le premier résultat émet des sources — la même
       //    chaîne que le pont desktop, prouvée ICI sur l'émulateur.
-      const invokeTauri = (cmd, args) => browser.executeAsync((c, a, done) => {
-        const t = window.__TAURI__;
-        if (!t?.core?.invoke) return done({ ok: false, error: 'window.__TAURI__ absent' });
-        const timer = setTimeout(() => done({ ok: false, error: `timeout ${c}` }), 150000);
-        t.core.invoke(c, a || {})
-          .then((r) => { clearTimeout(timer); done(r); })
-          .catch((e) => { clearTimeout(timer); done({ ok: false, error: String(e) }); });
-      }, cmd, args);
+      //
+      //    Pont d'invocation : `browser.executeAsync` n'existe pas dans tous
+      //    les contextes WebView uiautomator2 (run 49099102893 :
+      //    « browser.executeAsync is not a function »). On préfère le pont
+      //    SYNCHRONE universel : on déclenche l'invoke via browser.execute
+      //    (le résultat est écrit dans window.__e2e_result), puis on sonde
+      //    browser.execute jusqu'à l'état 'done'. executeAsync reste le
+      //    premier choix quand le protocole le propose.
+      const invokeTauri = async (cmd, args) => {
+        if (typeof browser.executeAsync === 'function') {
+          return browser.executeAsync((c, a, done) => {
+            const t = window.__TAURI__;
+            if (!t?.core?.invoke) return done({ ok: false, error: 'window.__TAURI__ absent' });
+            const timer = setTimeout(() => done({ ok: false, error: `timeout ${c}` }), 150000);
+            t.core.invoke(c, a || {})
+              .then((r) => { clearTimeout(timer); done(r); })
+              .catch((e) => { clearTimeout(timer); done({ ok: false, error: String(e) }); });
+          }, cmd, args);
+        }
+        await browser.execute((c, a) => {
+          const t = window.__TAURI__;
+          const done = (payload) => { window.__e2e_result = { state: 'done', payload }; };
+          window.__e2e_result = { state: 'pending' };
+          if (!t?.core?.invoke) return done({ ok: false, error: 'window.__TAURI__ absent' });
+          const timer = setTimeout(() => done({ ok: false, error: `timeout ${c}` }), 150000);
+          t.core.invoke(c, a || {})
+            .then((r) => { clearTimeout(timer); done(r); })
+            .catch((e) => { clearTimeout(timer); done({ ok: false, error: String(e) }); });
+        }, cmd, args);
+        const deadline = Date.now() + 160000;
+        while (Date.now() < deadline) {
+          const result = await browser.execute(() => {
+            const r = window.__e2e_result;
+            return r && r.state === 'done' ? r.payload : null;
+          });
+          if (result !== null && result !== undefined) {
+            if (result && result.ok === false && result.error) throw new Error(result.error);
+            return result;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        throw new Error(`invoke ${cmd} : timeout du sondage (160s)`);
+      };
 
       const health = await invokeTauri('jvm_bridge_health');
       assert.ok(health.ok !== false, `moteur .cs3 health KO : ${JSON.stringify(health).slice(0, 300)}`);
