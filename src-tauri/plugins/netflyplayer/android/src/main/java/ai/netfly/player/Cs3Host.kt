@@ -8,7 +8,14 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
@@ -33,6 +40,25 @@ import org.json.JSONObject
  * que `NetflyBridge`/`PluginExecutor`/`LinkExtractor` (le PWA consomme la
  * même chose), et les liens émis par les extracteurs sont tracés en logcat
  * (`[extractor] host (Impl) -> url`) pour les preuves CI.
+ *
+ * CHANTIER CRASHES (test 0.1.204 : crash à l'ouverture d'une fiche, ex.
+ * Gravity Falls) — trois durcissements :
+ *
+ * 1. PURGE du cache odex (`cs3_opt`, l'équivalent de `dexTemp`) AVANT chaque
+ *    nouveau chargement d'un `.cs3`. Des artefacts odex produits par une
+ *    version antérieure de l'application (compilateur ART/boot classpath
+ *    différents) rendent le chargement instable, voire fatal au process :
+ *    l'odex périmé est revalidé par dex2oat au pire moment. On supprime donc
+ *    systématiquement ce cache avant de créer un nouveau `DexClassLoader`.
+ * 2. try/catch TOTAL : aucune erreur de plugin ne peut plus sortir du host.
+ *    Toutes les actions (invoke/search/loadLinks/extract) renvoient une carte
+ *    JSON `ok=false`, jamais une exception. En plus, une session qui échoue
+ *    est retentée une fois après purge du cache (auto-réparation).
+ * 3. ISOLATION + TIMEOUT DUR : chaque action s'exécute dans un thread dédié
+ *    d'un pool (daemon) avec un `Future.get(timeout)`. Un plugin bloquant
+ *    (réseau sans point de suspension) est abandonné au timeout : le thread
+ *    perdu devient orphelin, l'app survit. Les liens déjà capturés restent
+ *    exploitables (listes thread-safe).
  */
 object Cs3Host {
     private const val TAG = "Cs3Host"
@@ -44,6 +70,71 @@ object Cs3Host {
     private val sessions = ConcurrentHashMap<String, Session>()
 
     // ------------------------------------------------------------------
+    // Isolation : pool de threads daemon + Future avec timeout dur.
+    // ------------------------------------------------------------------
+    private val isolationCounter = AtomicInteger()
+    private val isolation = ThreadPoolExecutor(
+        2, 8, 30L, TimeUnit.SECONDS,
+        LinkedBlockingQueue<Runnable>(),
+        { runnable ->
+            Thread(runnable).apply {
+                isDaemon = true
+                name = "cs3-isolated-${isolationCounter.incrementAndGet()}"
+            }
+        }
+    )
+
+    /**
+     * Exécute [block] dans un thread isolé. Au-delà de [timeoutMs], le Future
+     * est annulé et `null` renvoyé : le thread bloqué par le plugin devient
+     * orphelin (daemon), l'appelant reprend la main immédiatement.
+     */
+    private fun <T> runIsolated(timeoutMs: Long, block: () -> T): T? {
+        val future = isolation.submit(Callable { block() })
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (te: TimeoutException) {
+            future.cancel(true)
+            Log.w(TAG, "exécution isolée dépassée (${timeoutMs}ms) — thread abandonné")
+            null
+        } catch (t: Throwable) {
+            Log.w(TAG, "exécution isolée interrompue : ${t.javaClass.simpleName}: ${t.message}")
+            future.cancel(true)
+            null
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Cache odex : purge systématique avant chaque nouveau chargement.
+    // ------------------------------------------------------------------
+
+    private fun odexCacheDir(context: Context): File =
+        File(context.cacheDir, "cs3_opt").apply { mkdirs() }
+
+    /**
+     * Vide le cache odex (`dexTemp`) : les .dex optimisés d'une exécution
+     * précédente (voire d'une version précédente de l'app) sont supprimés
+     * pour que ART recompile depuis les dex du .cs3 lui-même.
+     */
+    private fun purgeDexCache(dir: File) {
+        try {
+            val files = dir.listFiles() ?: return
+            var purged = 0
+            for (f in files) {
+                try {
+                    if (f.isDirectory) f.deleteRecursively() else f.delete()
+                    purged++
+                } catch (t: Throwable) {
+                    Log.w(TAG, "purge odex impossible pour ${f.name} : ${t.message}")
+                }
+            }
+            Log.i(TAG, "cache odex purgé : $purged artefact(s) dans ${dir.absolutePath}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "purge odex échouée : ${t.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Chargement du plugin
     // ------------------------------------------------------------------
 
@@ -52,15 +143,37 @@ object Cs3Host {
         return "$cs3Path:${if (f.exists()) f.lastModified() else -1}"
     }
 
-    /** Session mise en cache par (chemin, mtime) : load() n'est appelé qu'une fois. */
+    /**
+     * Session mise en cache par (chemin, mtime) : load() n'est appelé qu'une fois.
+     * Un échec de chargement déclenche une purge du cache odex puis un unique
+     * nouvel essai (auto-réparation) avant de remonter l'erreur à l'appelant.
+     */
     fun session(context: Context, cs3Path: String, className: String?): Session {
+        val key = keyOf(cs3Path)
+        sessions[key]?.let { return it }
+        return try {
+            openSession(context, cs3Path, className)
+        } catch (first: Throwable) {
+            Log.w(
+                TAG,
+                "chargement échoué (${first.javaClass.simpleName}: ${first.message}) — purge odex + nouvel essai"
+            )
+            try { sessions.remove(key) } catch (_: Throwable) {}
+            openSession(context, cs3Path, className)
+        }
+    }
+
+    private fun openSession(context: Context, cs3Path: String, className: String?): Session {
         val key = keyOf(cs3Path)
         sessions[key]?.let { return it }
         val entry = className?.takeIf { it.isNotBlank() } ?: manifestClass(cs3Path)
         if (entry.isNullOrBlank()) {
             throw IllegalArgumentException("manifest.json has no pluginClassName ($cs3Path)")
         }
-        val opt = File(context.cacheDir, "cs3_opt").apply { mkdirs() }
+        val opt = odexCacheDir(context)
+        // CHANTIER CRASHES : purge du cache odex avant chaque chargement d'un
+        // .cs3 (donc aussi avant le second essai après échec).
+        purgeDexCache(opt)
         // Un .cs3 est un APK (zip contenant classes*.dex) : DexClassLoader lit direct.
         val loader = DexClassLoader(cs3Path, opt.absolutePath, null, context.classLoader)
         val cls = loader.loadClass(entry)
@@ -413,12 +526,14 @@ object Cs3Host {
         "dex2jvmAvailable" to false,
         "engine" to "dex",
         "sessionCount" to sessions.size,
+        "stability" to "purge odex avant chaque chargement + thread isolé + timeout dur",
     )
 
     /**
      * Port de PluginLoader.invoke : invocation générique d'une méthode du
      * provider (ou du point d'entrée). Args JSON en texte, conversion best
-     * effort vers les types déclarés. Réponse best-effort (jamais de throw).
+     * effort vers les types déclarés. Réponse best-effort (jamais de throw),
+     * exécution isolée avec timeout dur.
      */
     fun invoke(
         context: Context,
@@ -429,6 +544,31 @@ object Cs3Host {
     ): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         out["method"] = method
+        out["stage"] = "invoke"
+        val t0 = System.currentTimeMillis()
+        val result = runIsolated(LOAD_LINKS_TIMEOUT_MS) { invokeInner(context, pluginPath, className, method, argsJson) }
+        if (result == null) {
+            out["timeoutMs"] = LOAD_LINKS_TIMEOUT_MS
+            out["elapsedMs"] = System.currentTimeMillis() - t0
+            out["ok"] = false
+            out["error"] = "invoke '$method' a dépassé ${LOAD_LINKS_TIMEOUT_MS}ms (exécution isolée abandonnée)"
+            Log.w(TAG, "invoke $method TIMEOUT après ${out["elapsedMs"]}ms")
+            return out
+        }
+        out["elapsedMs"] = System.currentTimeMillis() - t0
+        return result
+    }
+
+    private fun invokeInner(
+        context: Context,
+        pluginPath: String,
+        className: String?,
+        method: String,
+        argsJson: String,
+    ): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        out["method"] = method
+        out["stage"] = "invoke"
         try {
             val s = session(context, pluginPath, className)
             val target = providerNamed(s, null) ?: s.instance
@@ -462,7 +602,27 @@ object Cs3Host {
         else -> value
     }
 
-    fun searchOne(context: Context, plugin: JSONObject, query: String): Map<String, Any?> {
+    fun searchOne(context: Context, plugin: JSONObject, query: String, timeoutMs: Long = LOAD_LINKS_TIMEOUT_MS): Map<String, Any?> {
+        val label = plugin.optString("name").ifBlank { plugin.optString("pluginPath") }
+        val t0 = System.currentTimeMillis()
+        val result = runIsolated(timeoutMs) { searchOneInner(context, plugin, query) }
+        if (result == null) {
+            Log.w(TAG, "search \"$query\" sur $label TIMEOUT (${timeoutMs}ms) — plugin abandonné")
+            return linkedMapOf(
+                "ok" to false,
+                "stage" to "timeout",
+                "plugin" to label,
+                "query" to query,
+                "timeoutMs" to timeoutMs,
+                "elapsedMs" to System.currentTimeMillis() - t0,
+                "results" to emptyList<Any>(),
+                "error" to "recherche dépassée (${timeoutMs}ms), plugin abandonné",
+            )
+        }
+        return result
+    }
+
+    private fun searchOneInner(context: Context, plugin: JSONObject, query: String): LinkedHashMap<String, Any?> {
         val path = plugin.optString("pluginPath")
         val label = plugin.optString("name").ifBlank { path }
         val className = plugin.optString("className").ifBlank { null }
@@ -513,7 +673,7 @@ object Cs3Host {
         val perPlugin = (0 until arr.length()).map { arr.getJSONObject(it) }
         val results = perPlugin.map { p ->
             async(Dispatchers.IO) {
-                withTimeoutOrNull(timeoutMs) { searchOne(context, p, query) }
+                withTimeoutOrNull(timeoutMs) { searchOne(context, p, query, timeoutMs) }
                     ?: linkedMapOf<String, Any?>(
                         "ok" to false, "stage" to "timeout", "plugin" to p.optString("name"),
                         "query" to query, "timeoutMs" to timeoutMs, "results" to emptyList<Any>(),
@@ -543,7 +703,12 @@ object Cs3Host {
         )
     }
 
-    /** Port de LinkExtractor.loadLinks : sources directes du provider. */
+    /**
+     * Port de LinkExtractor.loadLinks : sources directes du provider.
+     * Exécution isolée + timeout dur ; une erreur de plugin (même un Error
+     * ART) est convertie en réponse `ok=false`, jamais propagée. Les liens
+     * déjà émis par les extracteurs restent exploitables après abandon.
+     */
     fun loadLinks(
         context: Context,
         pluginPath: String,
@@ -551,6 +716,42 @@ object Cs3Host {
         provider: String?,
         data: String,
     ): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        out["stage"] = "loadLinks"
+        out["data"] = data
+        val links = CopyOnWriteArrayList<Any?>()
+        val subs = CopyOnWriteArrayList<Any?>()
+        val t0 = System.currentTimeMillis()
+        val result = runIsolated(LOAD_LINKS_TIMEOUT_MS) {
+            loadLinksInner(context, pluginPath, className, provider, data, links, subs)
+        }
+        if (result == null) {
+            out["timeoutMs"] = LOAD_LINKS_TIMEOUT_MS
+            out["elapsedMs"] = System.currentTimeMillis() - t0
+            out["ok"] = false
+            out["error"] = "loadLinks() a dépassé ${LOAD_LINKS_TIMEOUT_MS}ms (exécution isolée abandonnée)"
+            val partial = describeLinks(links)
+            out["sources"] = partial
+            out["sourceCount"] = partial.size
+            out["extractorsUsed"] = distinctHosts(partial)
+            out["subtitles"] = describeSubtitles(subs)
+            out["directCount"] = partial.count { it["type"] != "iframe" && it["type"] != "unknown" }
+            Log.w(TAG, "loadLinks TIMEOUT data=$data après ${out["elapsedMs"]}ms (sources partielles=${partial.size})")
+            return out
+        }
+        out["elapsedMs"] = System.currentTimeMillis() - t0
+        return result
+    }
+
+    private fun loadLinksInner(
+        context: Context,
+        pluginPath: String,
+        className: String?,
+        provider: String?,
+        data: String,
+        links: MutableList<Any?>,
+        subs: MutableList<Any?>,
+    ): LinkedHashMap<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         out["stage"] = "loadLinks"
         out["data"] = data
@@ -563,8 +764,6 @@ object Cs3Host {
                 return out
             }
             out["provider"] = str(target, "getName")
-            val links = mutableListOf<Any?>()
-            val subs = mutableListOf<Any?>()
             val subCb: (Any?) -> Unit = { subs.add(it) }
             val linkCb: (Any?) -> Unit = { link ->
                 links.add(link)
@@ -593,10 +792,18 @@ object Cs3Host {
             out["ok"] = sources.isNotEmpty()
             if (sources.isEmpty() && !out.containsKey("error")) out["error"] = "loadLinks() emitted no source"
         } catch (t: Throwable) {
+            // Un échec de plugin NE DOIT JAMAIS planter l'app : réponse d'erreur
+            // structurée + sources partielles éventuellement capturées.
             out["ok"] = false
             out["errorType"] = t.javaClass.name
             out["error"] = t.message ?: t.toString()
             missingClass(t)?.let { out["missingClass"] = it }
+            val partial = describeLinks(links)
+            out["sources"] = partial
+            out["sourceCount"] = partial.size
+            out["extractorsUsed"] = distinctHosts(partial)
+            out["subtitles"] = describeSubtitles(subs)
+            out["directCount"] = partial.count { it["type"] != "iframe" && it["type"] != "unknown" }
         }
         Log.i(TAG, "loadLinks provider=${out["provider"]} data=$data -> sources=${out["sourceCount"]} direct=${out["directCount"]} ok=${out["ok"]}")
         return out
@@ -606,15 +813,45 @@ object Cs3Host {
      * Extrait un flux direct depuis n'importe quelle URL (embed/iframe) via le
      * registre d'extracteurs de la librairie (ExtractorApiKt.loadExtractor) :
      * c'est l'action `extractUrl` du protocole pont, appliquée aux sources
-     * non-plugin (Uqload, Dood, Voe, ...).
+     * non-plugin (Uqload, Dood, Voe, ...). Isolé + timeout dur également.
      */
     fun extract(context: Context, url: String, referer: String?): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         out["url"] = url
         out["referer"] = referer
         out["stage"] = "extractUrl"
-        val links = mutableListOf<Any?>()
-        val subs = mutableListOf<Any?>()
+        val links = CopyOnWriteArrayList<Any?>()
+        val subs = CopyOnWriteArrayList<Any?>()
+        val t0 = System.currentTimeMillis()
+        val result = runIsolated(EXTRACT_TIMEOUT_MS) { extractInner(context, url, referer, links, subs) }
+        if (result == null) {
+            out["timeoutMs"] = EXTRACT_TIMEOUT_MS
+            out["elapsedMs"] = System.currentTimeMillis() - t0
+            out["ok"] = false
+            out["error"] = "extract a dépassé ${EXTRACT_TIMEOUT_MS}ms (exécution isolée abandonnée)"
+            val partial = describeLinks(links)
+            out["links"] = partial
+            out["linkCount"] = partial.size
+            out["extractorsUsed"] = distinctHosts(partial)
+            out["directCount"] = partial.count { it["type"] == "hls" || it["type"] == "mp4" }
+            Log.w(TAG, "extract $url TIMEOUT après ${out["elapsedMs"]}ms")
+            return out
+        }
+        out["elapsedMs"] = System.currentTimeMillis() - t0
+        return result
+    }
+
+    private fun extractInner(
+        context: Context,
+        url: String,
+        referer: String?,
+        links: MutableList<Any?>,
+        subs: MutableList<Any?>,
+    ): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        out["url"] = url
+        out["referer"] = referer
+        out["stage"] = "extractUrl"
         try {
             val kt = Class.forName("com.lagradost.cloudstream3.utils.ExtractorApiKt", true, context.classLoader)
             val candidates = kt.declaredMethods.filter { it.name == "loadExtractor" }
@@ -658,6 +895,11 @@ object Cs3Host {
             out["errorType"] = t.javaClass.name
             out["error"] = t.message ?: t.toString()
             missingClass(t)?.let { out["missingClass"] = it }
+            val partial = describeLinks(links)
+            out["links"] = partial
+            out["linkCount"] = partial.size
+            out["extractorsUsed"] = distinctHosts(partial)
+            out["directCount"] = partial.count { it["type"] == "hls" || it["type"] == "mp4" }
         }
         Log.i(TAG, "extract $url -> links=${out["linkCount"]} direct=${out["directCount"]} ok=${out["ok"]}")
         return out

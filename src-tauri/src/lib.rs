@@ -18,7 +18,8 @@
 //!               re-encoding anything.
 //! - `ota`       Update check/install as app commands, so the remote PWA
 //!               (Railway) shown in the window can drive OTA on both
-//!               Windows (signed updater) and Android (APK intent).
+//!               Windows (signed updater) and Android (APK download from R2
+//!               into the app cache, then the system package installer).
 
 mod jvm_bridge;
 mod ota;
@@ -106,7 +107,8 @@ pub fn run() {
         for a in &extra {
             if let Some(v) = a.strip_prefix("--user-data-dir=") {
                 user_data_dir = Some(v.to_string());
-            } else if let Some(v) = a.strip_prefix("--remote-debugging-port=") {
+            }
+            if let Some(v) = a.strip_prefix("--remote-debugging-port=") {
                 rdp = Some(format!("--remote-debugging-port={v}"));
             }
         }
@@ -170,6 +172,13 @@ pub fn run() {
     #[cfg(target_os = "android")]
     {
         builder = builder.plugin(tauri_plugin_netflyplayer::init());
+        // CHANTIER OTA R2 : installateur APK système. L'APK est téléchargé
+        // depuis Cloudflare R2 dans le cache de l'app (src-tauri/src/ota.rs),
+        // puis lancé via Intent.ACTION_VIEW + application/vnd.android.
+        // package-archive. REQUEST_INSTALL_PACKAGES et le FileProvider sont
+        // fournis par le manifeste du plugin ; la permission Tauri
+        // `android-installer:default` vit dans capabilities/android.json.
+        builder = builder.plugin(tauri_plugin_android_installer::init());
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
