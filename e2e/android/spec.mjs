@@ -229,7 +229,13 @@ const run = async () => {
         assert.ok(search.ok !== false, `recherche .cs3 KO : ${JSON.stringify(search).slice(0, 200)}`);
         rows = search.result?.results || [];
         if (rows.length > 0) break;
-        console.log(`[e2e-android] recherche .cs3 vide (tentative ${attempt}/3) — nouvel essai dans 8 s`);
+        // Diagnostic par plugin : stage/erreur de chaque searchOne (no provider,
+        // timeout, searched avec 0 résultat...). Différencie un bug moteur d'un
+        // blocage réseau des sites plugins depuis les IP datacenter CI.
+        const stages = (search.result?.plugins || [])
+          .map((p) => `${p.plugin || '?'}:${p.stage || (p.ok ? 'ok' : 'err')}:${(p.error || '').slice(0, 60)}`)
+          .join(' | ');
+        console.log(`[e2e-android] recherche .cs3 vide (tentative ${attempt}/3) — stages: ${stages}`);
         await new Promise((resolve) => setTimeout(resolve, 8000));
       }
       assert.ok(rows.length > 0, 'recherche .cs3 : 0 résultat après 3 tentatives');
