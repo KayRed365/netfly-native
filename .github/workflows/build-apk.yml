@@ -148,6 +148,17 @@ jobs:
               open(pom, 'w', encoding='utf-8').write(s)
               os.remove(pom + '.tmp')
           print('library-android installe en m2 local, version epinglee')
+          # Les dépôts project-level (allprojects, google+mavenCentral dans le
+          # template) PRIMENT sur les settings : avec PREFER_PROJECT, mes ajouts
+          # settings-level (init script) sont IGNORÉS pour :app et les plugins.
+          # => injecter mavenLocal + jitpack AUSSI au niveau project, dans
+          # l'ordre mavenLocal d'abord (le pom épinglé y est).
+          p = 'src-tauri/gen/android/build.gradle.kts'
+          s = open(p, encoding='utf-8').read()
+          if 'jitpack.io' not in s:
+              s += '\nallprojects {\n    repositories {\n        mavenLocal()\n        maven(url = "https://jitpack.io")\n    }\n}\n'
+              open(p, 'w', encoding='utf-8').write(s)
+          print('allprojects repos (project level) OK')
           # Les dépôts du projet généré sont gérés au niveau SETTINGS
           # (dependencyResolutionManagement) : un bloc allprojects en project
           # level est ignoré. Un INIT SCRIPT gradle s'applique à TOUTES les
