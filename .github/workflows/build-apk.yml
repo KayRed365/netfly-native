@@ -123,86 +123,11 @@ jobs:
             exit 1
           fi
           tail -n 15 init.log | tee -a "$LOG"
-      - name: Gradle patch — m2 local (library-android épinglé) + init script repos
+      - name: Gradle patch — m2 local + Kotlin 2.4 + compileSdk 37 + shim gradlew
         shell: bash
         run: |
           set -o pipefail
-          {
-            echo "=== STEP: gradle patch (m2 + init script) ==="
-            python3 - <<'PY'
-          import os, subprocess, sys
-          ver = 'master-5024ace292-1'
-          base = 'https://jitpack.io/com/github/recloudstream/cloudstream/library-android/' + ver
-          d = os.path.expanduser('~/.m2/repository/com/github/recloudstream/cloudstream/library-android/' + ver)
-          os.makedirs(d, exist_ok=True)
-          aar, pom = d + '/library-android-%s.aar' % ver, d + '/library-android-%s.pom' % ver
-          if not os.path.exists(aar):
-              subprocess.run(['curl', '-fL', '--retry', '6', '--retry-all-errors', '--retry-delay', '10', '-o', aar,
-                              base + '/library-android-%s.aar' % ver], check=True)
-          if not os.path.exists(pom):
-              subprocess.run(['curl', '-fL', '--retry', '6', '--retry-all-errors', '--retry-delay', '10', '-o', pom + '.tmp',
-                              base + '/library-android-%s.pom' % ver], check=True)
-              # Le POM jitpack d'un build master se declare master-SNAPSHOT :
-              # gradle refuse ('inconsistent module metadata'). On epingile.
-              s = open(pom + '.tmp', encoding='utf-8').read().replace('master-SNAPSHOT', ver)
-              open(pom, 'w', encoding='utf-8').write(s)
-              os.remove(pom + '.tmp')
-          print('library-android installe en m2 local, version epinglee')
-          # SHIM gradlew : si le CLI re-rend les fichiers gradle au build (il
-          # peut), le bump Kotlin serait écrasé — on ré-applique le bump à
-          # CHAQUE invocation gradle avant d'exécuter le vrai gradlew.
-          import glob, re as _re
-          KVER = '2.4.21'
-          def bump_kotlin():
-              n = 0
-              for gp in (glob.glob('src-tauri/gen/android/**/*.gradle.kts', recursive=True)
-                         + glob.glob('src-tauri/gen/android/**/*.gradle', recursive=True)):
-                  gs = open(gp, encoding='utf-8', errors='ignore').read()
-                  gs2 = _re.sub(r'(kotlin-gradle-plugin:)[0-9]+\.[0-9]+(\.[0-9]+)?', r'\g<1>' + KVER, gs)
-                  gs2 = _re.sub(r'(kotlin\("android"\) version ")[0-9]+\.[0-9]+(\.[0-9]+)?"', r'\g<1>' + KVER + '"', gs2)
-                  if gs2 != gs:
-                      open(gp, 'w', encoding='utf-8').write(gs2)
-                      n += 1
-              return n
-          print('bump kotlin (patch step):', bump_kotlin(), 'fichier(s)')
-          gw = 'src-tauri/gen/android/gradlew'
-          real = gw + '.real'
-          if os.path.exists(gw) and not os.path.exists(real):
-              os.rename(gw, real)
-              shim = ('#!/bin/sh\n'
-                      'python3 - <<\'EOF\'\n'
-                      'import glob, re\n'
-                      'KVER = %r\n'
-                      'for gp in (glob.glob(\'src-tauri/gen/android/**/*.gradle.kts\', recursive=True) + glob.glob(\'src-tauri/gen/android/**/*.gradle\', recursive=True)):\n'
-                      '    gs = open(gp, encoding=\'utf-8\', errors=\'ignore\').read()\n'
-                      '    gs2 = re.sub(r\'(kotlin-gradle-plugin:)[0-9]+\\\\.[0-9]+(\\\\.[0-9]+)?\', r\\'\\g<1>\' + KVER, gs)\n'
-                      '    if gs2 != gs: open(gp, \'w\', encoding=\'utf-8\').write(gs2)\n'
-                      'EOF\n'
-                      'exec "%s.real" "$@"\n') % (KVER, os.path.abspath(gw))
-              open(gw, 'w').write(shim)
-              os.chmod(gw, 0o755)
-              print('gradlew shim installé')
-          # Les dépôts du projet généré sont gérés au niveau SETTINGS
-          # (dependencyResolutionManagement) : un bloc allprojects en project
-          # level est ignoré. Un INIT SCRIPT gradle s'applique à TOUTES les
-          # invocations (warm-up, tauri android build, fallback) et complète
-          # les dépôts settings dans settingsEvaluated — mavenLocal d'abord
-          # (le pom épinglé y est), puis jitpack (NiceHttp, NewPipeExtractor).
-          init_gradle = os.path.expanduser('~/.gradle/init.gradle.kts')
-          os.makedirs(os.path.dirname(init_gradle), exist_ok=True)
-          open(init_gradle, 'w', encoding='utf-8').write(
-              'gradle.settingsEvaluated {\n'
-              '    dependencyResolutionManagement {\n'
-              '        repositories {\n'
-              '            mavenLocal()\n'
-              '            maven(url = "https://jitpack.io")\n'
-              '        }\n'
-              '    }\n'
-              '}\n'
-          )
-          print('init.gradle.kts écrit :', init_gradle)
-          PY
-          } 2>&1 | tee -a "$LOG"
+          python3 scripts/android_gradle_patch.py 2>&1 | tee -a "$LOG"
       - name: Warm Gradle dependency cache (best effort, never fails the job)
         continue-on-error: true
         shell: bash

@@ -5,8 +5,10 @@ plugins {
 
 android {
     namespace = "ai.netfly.player"
-    // :tauri-android requires compileSdk >= 36 (CI log, AAR metadata check).
-    compileSdk = 36
+    // library-android (CloudStream) exige compileSdk >= 37 (checkReleaseAarMetadata,
+    // run CI 49051255626 : ':tauri-plugin-netflyplayer is currently compiled
+    // against android-36'). Le template Tauri 2.13 génère déjà compileSdk = 37.
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 24
