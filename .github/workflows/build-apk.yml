@@ -110,7 +110,7 @@ jobs:
           OK=0
           for i in 1 2 3; do
             rm -rf src-tauri/gen/android
-            if npx tauri android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
+            if npx -y @tauri-apps/cli@2.13.0 android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
               OK=1; break
             fi
             echo "init tentative $i incomplete — sortie :" | tee -a "$LOG"
@@ -179,7 +179,7 @@ jobs:
           {
             echo "=== STEP: icons (post-init) ==="; bash scripts/fetch_official_logo.sh
             test -s netfly-logo.svg || { echo "!! official logo not fetched, cannot brand the APK"; exit 1; }
-            npx tauri icon netfly-logo.svg
+            npx -y @tauri-apps/cli@2.13.0 icon netfly-logo.svg
             RES=src-tauri/gen/android/app/src/main/res
             if [ -d src-tauri/icons/android ]; then cp -r src-tauri/icons/android/* "$RES"/ || true; fi
             find "$RES" -path '*mipmap-anydpi*' -name 'ic_launcher*.xml' -print -delete || true
@@ -218,7 +218,7 @@ jobs:
           run_build() {
             local label="$1"; shift
             echo "--- $label ---" | tee -a "$LOG"
-            if npx tauri android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then MODE="$label"; return 0; fi
+            if npx -y @tauri-apps/cli@2.13.0 android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then MODE="$label"; return 0; fi
             return 1
           }
           echo "=== STEP: tauri android build ===" >> "$LOG"

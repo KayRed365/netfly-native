@@ -65,7 +65,7 @@ jobs:
         run: |
           set -o pipefail
           python3 scripts/make_icon.py
-          npx tauri icon app-icon.png 2>&1 | tail -n 5 | tee -a "$LOG"
+          npx -y @tauri-apps/cli@2.13.0 icon app-icon.png 2>&1 | tail -n 5 | tee -a "$LOG"
       - name: Tauri Android init
         shell: bash
         run: |
@@ -76,7 +76,7 @@ jobs:
           OK=0
           for i in 1 2 3; do
             rm -rf src-tauri/gen/android
-            if npx tauri android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
+            if npx -y @tauri-apps/cli@2.13.0 android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
               OK=1; break
             fi
             echo "init tentative $i incomplete — sortie :"
@@ -149,7 +149,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          npx tauri android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"
+          npx -y @tauri-apps/cli@2.13.0 android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"
           find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; | tee -a "$LOG"
       - name: Collecte l'APK
         shell: bash
