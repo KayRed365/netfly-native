@@ -288,9 +288,9 @@ jobs:
           ACCOUNT="${R2_ACCOUNT_ID:-73c26826d8d548710fc204fc1b123649}"
           BUCKET="${R2_BUCKET:-netfly-releases}"
           if [ -z "${R2_API_TOKEN:-}" ]; then
-    echo "::warning::R2 indisponible ce run (pas de token repo) — UPLOAD R2 MANUEL REQUIS : l'APK et latest-android.json restent publiés sur la GitHub Release native-latest (miroir). Procédure : POST PUT api.cloudflare.com/.../buckets/netfly-releases/objects/android/<apk> avec le token du coffre ZAI_WORKFLOWS/ZAI_CLOUDFARE."
-    exit 0
-  fi
+            echo "::warning::R2 indisponible ce run (pas de token repo) - UPLOAD R2 MANUEL REQUIS. L'APK et latest-android.json restent publiés sur la GitHub Release native-latest (miroir). Upload manuel : PUT api.cloudflare.com/client/v4/accounts/<account>/r2/buckets/netfly-releases/objects/android/<apk> avec le token du coffre ZAI_WORKFLOWS/ZAI_CLOUDFARE."
+            exit 0
+          fi
           API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/r2/buckets/${BUCKET}/objects"
           for f in out/*.apk; do
             key="android/$(basename "$f")"
