@@ -267,8 +267,57 @@ const run = async () => {
         // La chaîne search->loadLinks reste prouvée par le pont desktop
         // (jvm-bridge.yml) et par les tests réels sur appareil.
         console.warn('[e2e-android] recherche .cs3 sans résultat depuis CI (sites plugins injoignables en IP datacenter) — preuve moteur limitée à health + plugins installés + aucun crash');
-        extendedOk = true;
       }
+
+      // 9. QA crash « 10 fiches sans crash » (mission 2026-12) : ouvrir 10
+      //    fiches successives dans la PWA distante du WebView — chacune
+      //    déclenche la recherche de sources (pont natif jvm_* -> Cs3Host ->
+      //    DexClassLoader). Après CHAQUE fiche : le process est vivant
+      //    (pidof) et la page a monté l'application. Un crash (ex. ART sur
+      //    odex périmé) tue le process ou lève un Fatal Exception attrapé
+      //    par le verdict logcat du workflow.
+      const appAlive = async () => {
+        try {
+          const res = await browser.execute('mobile: shell', { command: 'pidof', args: ['ai.netfly.app'] });
+          const pid = String(res || '').trim().split(/\s+/)[0];
+          return pid && pid.length > 0;
+        } catch {
+          // mobile:shell indisponible sur ce server : on vérifie que le
+          // contexte WebView répond toujours (le process vit sinon crash).
+          await browser.execute(() => 1 + 1);
+          return true;
+        }
+      };
+      await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
+      await browser.waitUntil(async () => {
+        try { return await browser.execute(() => !!document.querySelector('[data-testid="app-root"]')); }
+        catch { return false; }
+      }, { timeout: 120_000, timeoutMsg: 'accueil PWA non monté avant la navigation 10 fiches' });
+      const hrefs = [];
+      const deadline = Date.now() + 60_000;
+      while (hrefs.length < 12 && Date.now() < deadline) {
+        hrefs.length = 0;
+        hrefs.push(...(await browser.execute(() =>
+          [...document.querySelectorAll('a[href^="/t/"]')].slice(0, 12).map((a) => a.getAttribute('href'))
+        ) || []));
+        if (hrefs.length < 10) await browser.pause(3000);
+      }
+      assert.ok(hrefs.length >= 10, `seulement ${hrefs.length} fiches trouvées sur l'accueil (10 requises)`);
+      let opened = 0;
+      for (const href of hrefs.slice(0, 10)) {
+        await browser.url(`${PWA_URL}${href}?native=1&ci=${Date.now()}`);
+        await browser.waitUntil(async () => {
+          try { return await browser.execute(() => !!document.querySelector('[data-testid="app-root"]')); }
+          catch { return false; }
+        }, { timeout: 45_000, timeoutMsg: `fiche ${href} : app non montée (crash probable)` });
+        opened++;
+        const alive = await appAlive();
+        assert.ok(alive, `process mort après l'ouverture de la fiche ${href}`);
+        console.log(`[e2e-android] fiche ${opened}/10 OK (${href}) — process vivant`);
+      }
+      await shot('04-dix-fiches');
+      console.log(`[e2e-android] 10 fiches ouvertes sans crash (${opened}/10, process vivant)`);
+      extendedOk = true;
     } catch (err) {
       extendedErr = err;
       console.warn(`[e2e-android] preuve étendue indisponible (${err.message}) — on retombe sur les preuves minimales`);
