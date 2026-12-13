@@ -56,7 +56,13 @@ impl JvmBridge {
     #[cfg(not(target_os="android"))]
     { let _=&app; state.jvm.lock().await.send(serde_json::json!({"id":format!("plugin-{class_name}-{action}"),"action":"invoke","pluginPath":plugin_path,"className":class_name,"method":action,"args":args})).await }
 }
-#[tauri::command] pub async fn jvm_search_plugins(app:AppHandle,state:State<'_,AppState>,plugins:Value,query:String)->Result<BridgeResponse,String>{
+/// Recherche multi-plugins. `timeout_ms` : borne par plugin (5000 ms par
+/// défaut). Sur Android le PREMIER search inclut la création de la session
+/// dex (purge odex + dex2oat + load()) — sur émulateur, 5 s ne suffisent pas
+/// (E2E « recherche .cs3 : 0 résultat ») : le PWA/E2E peut passer une borne
+/// plus large, plafonnée à 30 000 ms côté moteur.
+#[tauri::command] pub async fn jvm_search_plugins(app:AppHandle,state:State<'_,AppState>,plugins:Value,query:String,timeout_ms:Option<u64>)->Result<BridgeResponse,String>{
+    let timeout_ms=timeout_ms.unwrap_or(5000).clamp(500,30000);
     #[cfg(target_os="android")]
     {
         // Android : recherche parallèle dans le moteur dex, puis diffusion de
@@ -64,7 +70,7 @@ impl JvmBridge {
         // timestamp, data:{plugin, results:[...]}}) — le PWA écoute
         // 'cloudstream-search-result' et lit payload.data.results[].data||url.
         let plugins_json=serde_json::to_string(&plugins).map_err(|e|e.to_string())?;
-        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Search",serde_json::json!({"pluginsJson":plugins_json,"query":query,"timeoutMs":5000})).await?;
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Search",serde_json::json!({"pluginsJson":plugins_json,"query":query,"timeoutMs":timeout_ms})).await?;
         let ts=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_millis() as i64).unwrap_or(0);
         if let Some(list)=raw.get("plugins").and_then(Value::as_array){
             for p in list{
@@ -75,7 +81,7 @@ impl JvmBridge {
         return Ok(BridgeResponse{ok:true,id:Some(format!("search-{query}")),result:Some(raw),error:None});
     }
     #[cfg(not(target_os="android"))]
-    { let _=&app; state.jvm.lock().await.send_streamed(serde_json::json!({"id":format!("search-{query}"),"action":"searchMany","plugins":plugins,"query":query,"timeoutMs":5000}),&app).await }
+    { let _=&app; state.jvm.lock().await.send_streamed(serde_json::json!({"id":format!("search-{query}"),"action":"searchMany","plugins":plugins,"query":query,"timeoutMs":timeout_ms}),&app).await }
 }
 
 /// Extracts a direct stream from ANY url (embed/iframe) via the library's

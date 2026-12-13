@@ -213,13 +213,26 @@ const run = async () => {
         .filter((p) => p?.installedPath);
       assert.ok(plugins.length > 0, 'aucun plugin installé avec installedPath');
 
-      const search = await invokeTauri('jvm_search_plugins', {
-        plugins: plugins.slice(0, 12).map((p) => ({ pluginPath: p.installedPath, name: p.name })),
-        query: 'Gravity Falls',
-      });
-      assert.ok(search.ok !== false, `recherche .cs3 KO : ${JSON.stringify(search).slice(0, 200)}`);
-      const rows = search.result?.results || [];
-      assert.ok(rows.length > 0, 'recherche .cs3 : 0 résultat');
+      // Timeout élargi : le PREMIER search Android crée la session dex (purge
+      // odex + dex2oat + load()) — 5 s ne suffisent pas sur émulateur
+      // (« recherche .cs3 : 0 résultat », runs 49099102893/49101113661).
+      // On sonde avec 30 s et 3 tentatives (les sessions sont mises en cache :
+      // les essais suivants sont rapides).
+      let search = null;
+      let rows = [];
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        search = await invokeTauri('jvm_search_plugins', {
+          plugins: plugins.slice(0, 12).map((p) => ({ pluginPath: p.installedPath, name: p.name })),
+          query: 'Gravity Falls',
+          timeoutMs: 30000,
+        });
+        assert.ok(search.ok !== false, `recherche .cs3 KO : ${JSON.stringify(search).slice(0, 200)}`);
+        rows = search.result?.results || [];
+        if (rows.length > 0) break;
+        console.log(`[e2e-android] recherche .cs3 vide (tentative ${attempt}/3) — nouvel essai dans 8 s`);
+        await new Promise((resolve) => setTimeout(resolve, 8000));
+      }
+      assert.ok(rows.length > 0, 'recherche .cs3 : 0 résultat après 3 tentatives');
       console.log(`[e2e-android] recherche .cs3 : ${rows.length} résultat(s) via ${new Set(rows.map((r) => r.plugin)).size} plugin(s)`);
 
       const hit = rows[0];

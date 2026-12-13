@@ -442,6 +442,34 @@ object Cs3Host {
         return out
     }
 
+    /**
+     * Premier `data` d'episode d'une LoadResponse serie (reflexion pure, comme
+     * le LoadResolver desktop) : getEpisodes()/getItems() -> Iterable ->
+     * item.getData(). Retourne null pour un film sans episodes.
+     */
+    private fun firstEpisodeData(response: Any?): String? {
+        if (response == null) return null
+        for (getter in arrayOf("getEpisodes", "getItems")) {
+            val raw = try {
+                val g = response.javaClass.getMethod(getter)
+                g.isAccessible = true
+                g.invoke(response)
+            } catch (t: Throwable) {
+                continue
+            } ?: continue
+            if (raw is Iterable<*>) {
+                for (ep in raw) {
+                    val d = str(ep, "getData")
+                    if (!d.isNullOrBlank()) return d
+                }
+            } else {
+                val d = str(raw, "getData")
+                if (!d.isNullOrBlank()) return d
+            }
+        }
+        return null
+    }
+
     private fun distinctHosts(sources: List<Map<String, Any?>>): List<String> {
         val seen = LinkedHashSet<String>()
         for (s in sources) {
@@ -764,6 +792,29 @@ object Cs3Host {
                 return out
             }
             out["provider"] = str(target, "getName")
+            // CHANTIER E2E : si `data` est l'URL d'une page (résultat de
+            // search), on resout d'abord load(url) pour obtenir le dataUrl
+            // jouable (MovieLoadResponse.getDataUrl / episodes[].data) —
+            // loadLinks(data, ...) attend un dataUrl d'episode, jamais une URL.
+            var playable = data
+            if (playable.startsWith("http")) {
+                val loadMethod = findMethod(target.javaClass, "load", 1)
+                if (loadMethod != null) {
+                    val response = runBlocking {
+                        withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) {
+                            callBlocking(target, loadMethod, playable)
+                        }
+                    }
+                    val dataUrl = str(response, "getDataUrl")
+                    if (!dataUrl.isNullOrBlank()) {
+                        playable = dataUrl
+                    } else {
+                        val firstEpisodeData = firstEpisodeData(response)
+                        if (!firstEpisodeData.isNullOrBlank()) playable = firstEpisodeData
+                    }
+                    out["resolvedFromUrl"] = (playable != data)
+                }
+            }
             val subCb: (Any?) -> Unit = { subs.add(it) }
             val linkCb: (Any?) -> Unit = { link ->
                 links.add(link)
@@ -774,7 +825,7 @@ object Cs3Host {
             val t0 = System.currentTimeMillis()
             val accepted = runBlocking {
                 withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) {
-                    callBlocking(target, m, data, java.lang.Boolean.FALSE, subCb, linkCb)
+                    callBlocking(target, m, playable, java.lang.Boolean.FALSE, subCb, linkCb)
                 }
             }
             if (accepted == null && links.isEmpty()) {
