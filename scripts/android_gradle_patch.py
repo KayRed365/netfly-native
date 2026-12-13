@@ -175,13 +175,18 @@ gradle.projectsLoaded {
             }
         }
     }
-    // Pré-résolution du classpath root : le force s'applique dès la première
-    // configuration + réchauffe le cache modules (Maven Central répond 429
-    // aux runners GitHub).
-    rootProject.buildscript.configurations.classpath.resolvedConfiguration.resolvedArtifacts.each { artifact ->
-        def id = artifact.moduleVersion.id
-        if (id.group.startsWith('org.jetbrains.kotlin')) {
-            println 'NETFLY-INIT resolved: ' + id
+    // Preuve de la version réellement résolue : listener afterResolve (pas de
+    // pré-résolution eager — résoudre le classpath AVANT l'évaluation du
+    // buildscript root lèverait « Cannot mutate the dependencies of
+    // configuration 'classpath' », run 49067344915).
+    rootProject.buildscript.configurations.matching { it.name == 'classpath' }.all { configuration ->
+        configuration.incoming.afterResolve { res ->
+            res.dependencies.each { dep ->
+                def s = dep.toString()
+                if (s.contains('kotlin')) {
+                    println 'NETFLY-INIT classpath: ' + s
+                }
+            }
         }
     }
 }
