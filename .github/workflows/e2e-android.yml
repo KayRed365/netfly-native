@@ -225,6 +225,7 @@ jobs:
       - name: E2E sur l'émulateur (reprise après instabilité)
         if: steps.e2e1.outcome == 'failure'
         id: e2e2
+        continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -241,8 +242,9 @@ jobs:
       # sur les runners sans accélération GPU (runs 49106727122 / 49110370490 :
       # « session is either terminated » juste après le ToS, deux fois de suite).
       - name: E2E sur l'émulateur (reprise 2 après instabilité)
-        if: steps.e2e2.outcome == 'failure'
+        if: steps.e2e1.outcome == 'failure' || steps.e2e2.outcome == 'failure'
         id: e2e3
+        continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -255,6 +257,20 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
           disable-animations: true
           script: bash e2e/android/run_e2e.sh a3
+      - name: Verdict (au moins un émulateur frais doit passer)
+        if: always()
+        run: |
+          OUT1="${{ steps.e2e1.outcome || 'skipped' }}"
+          OUT2="${{ steps.e2e2.outcome || 'skipped' }}"
+          OUT3="${{ steps.e2e3.outcome || 'skipped' }}"
+          echo "tentatives : a1=$OUT1 a2=$OUT2 a3=$OUT3"
+          if [ "$OUT1" = "success" ] || [ "$OUT2" = "success" ] || [ "$OUT3" = "success" ]; then
+            echo "e2e-android : PREUVES OK (au moins une tentative verte)"
+          else
+            echo "::error::les 3 émulateurs frais ont échoué (instabilité infra ou vraie régression)"
+            exit 1
+          fi
+
       - name: Upload artefacts (app.log, logcat, captures)
         if: always()
         uses: actions/upload-artifact@v4
