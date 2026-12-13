@@ -287,7 +287,7 @@ jobs:
           fi
           ACCOUNT="${R2_ACCOUNT_ID:-73c26826d8d548710fc204fc1b123649}"
           BUCKET="${R2_BUCKET:-netfly-releases}"
-          if [ -z "${R2_API_TOKEN:-}" ]; then echo "R2 indisponible ce run (pas de token) — upload fait hors CI"; exit 0; fi
+          if [ -z "${R2_API_TOKEN:-}" ]; then echo "::warning::R2 indisponible ce run (pas de token) — UPLOAD R2 MANUEL REQUIS (APK publié sur GitHub Release)"; exit 1; fi
           API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/r2/buckets/${BUCKET}/objects"
           for f in out/*.apk; do
             key="android/$(basename "$f")"
