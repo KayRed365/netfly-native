@@ -102,8 +102,27 @@ jobs:
         run: |
           set -o pipefail
           echo "=== STEP: android init ===" >> "$LOG"
-          rm -rf src-tauri/gen/android
-          npx tauri android init --ci 2>&1 | tail -n 15 | tee -a "$LOG"
+          # L'init peut mourir pendant l'installation des cibles rust (réseau)
+          # en sortant 0 à travers le pipe `| tail` : le projet généré est alors
+          # incomplet et le build échoue plus loin avec
+          # "tauri.settings.gradle does not exist". On vérifie le fichier et on
+          # retente (3 essais).
+          OK=0
+          for i in 1 2 3; do
+            rm -rf src-tauri/gen/android
+            if npx tauri android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
+              OK=1; break
+            fi
+            echo "init tentative $i incomplete — sortie :" | tee -a "$LOG"
+            tail -n 8 init.log | tee -a "$LOG"
+            sleep 10
+          done
+          if [ "$OK" != "1" ]; then
+            echo "!! tauri android init a échoué 3 fois" | tee -a "$LOG"
+            tail -n 30 init.log | tee -a "$LOG"
+            exit 1
+          fi
+          tail -n 15 init.log | tee -a "$LOG"
       - name: Gradle patch — JitPack (library-android)
         shell: bash
         run: |

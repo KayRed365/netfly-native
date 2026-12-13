@@ -70,8 +70,25 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          rm -rf src-tauri/gen/android
-          npx tauri android init --ci 2>&1 | tail -n 10 | tee -a "$LOG"
+          # Même garde que build-apk : l'init peut sortir 0 alors que le
+          # projet généré est incomplet (mort réseau pendant l'install des
+          # cibles rust) — on vérifie tauri.settings.gradle et on retente.
+          OK=0
+          for i in 1 2 3; do
+            rm -rf src-tauri/gen/android
+            if npx tauri android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
+              OK=1; break
+            fi
+            echo "init tentative $i incomplete — sortie :"
+            tail -n 8 init.log
+            sleep 10
+          done
+          if [ "$OK" != "1" ]; then
+            echo "!! tauri android init a échoué 3 fois"
+            tail -n 30 init.log
+            exit 1
+          fi
+          tail -n 5 init.log
       - name: Gradle patch — JitPack (library-android)
         shell: bash
         run: |
