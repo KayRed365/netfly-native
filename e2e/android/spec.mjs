@@ -157,11 +157,24 @@ const run = async () => {
       assert.ok(hrefs.length >= 10, `seulement ${hrefs.length} fiches trouvées sur l'accueil (10 requises)`);
       let opened = 0;
       for (const href of hrefs.slice(0, 10)) {
-        await browser.url(`${PWA_URL}${href}?native=1&ci=${Date.now()}`);
-        await browser.waitUntil(async () => {
-          try { return await browser.execute(() => !!document.querySelector('[data-testid="app-root"]')); }
-          catch { return false; }
-        }, { timeout: 45_000, timeoutMsg: `fiche ${href} : app non montée (crash probable)` });
+        // QA 2026-12 : le mount du WebView sur les runners sans GPU peut être
+        // TRÈS lent (DevTools/JS stall > 45 s) sans aucun crash : timeout 90 s
+        // + UNE reprise (reload) avant de déclarer l'échec. Le critère de la
+        // mission est « SANS CRASH » : le process doit rester vivant.
+        let mounted = false;
+        for (let tryN = 1; tryN <= 2 && !mounted; tryN++) {
+          await browser.url(`${PWA_URL}${href}?native=1&ci=${Date.now()}&r=${tryN}`);
+          mounted = await browser.waitUntil(async () => {
+            try { return await browser.execute(() => !!document.querySelector('[data-testid="app-root"]')); }
+            catch { return false; }
+          }, { timeout: 90_000, timeoutMsg: `fiche ${href} : app non montée (tentative ${tryN}/2)` }).then(() => true).catch(() => false);
+          if (!mounted) {
+            const alive = await appAlive().catch(() => false);
+            if (!alive) throw new Error(`process mort après l'ouverture de la fiche ${href} (crash confirmé)`);
+            console.log(`[e2e-android] fiche ${href} non montée en 90 s mais process vivant — reprise ${tryN}/1`);
+          }
+        }
+        assert.ok(mounted, `fiche ${href} : jamais montée alors que le process est vivant (chargement bloqué, pas de crash process)`);
         opened++;
         const alive = await appAlive();
         assert.ok(alive, `process mort après l'ouverture de la fiche ${href}`);
@@ -340,7 +353,10 @@ const run = async () => {
       throw extendedErr;
     }
   } finally {
-    await browser.deleteSession();
+    // La suppression de session peut échouer si l'instrumentation a déjà
+    // disparu (instabilité émulateur) : le verdict repose sur les preuves et
+    // le logcat, pas sur le teardown.
+    try { await browser.deleteSession(); } catch (e) { console.warn(`[e2e-android] teardown : ${String(e.message || e).split('\n')[0]}`); }
   }
 };
 
