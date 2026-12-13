@@ -102,15 +102,15 @@ jobs:
         run: |
           set -o pipefail
           echo "=== STEP: android init ===" >> "$LOG"
-          # L'init peut mourir pendant l'installation des cibles rust (réseau)
-          # en sortant 0 à travers le pipe `| tail` : le projet généré est alors
-          # incomplet et le build échoue plus loin avec
-          # "tauri.settings.gradle does not exist". On vérifie le fichier et on
-          # retente (3 essais).
+          # Garde : l'init doit avoir produit le projet gradle. NOTE —
+          # `tauri.settings.gradle` N'EST PAS écrit par l'init : tauri-build le
+          # génère pendant la compilation Rust android (generate_gradle_files,
+          # via DEP_*_ANDROID_LIBRARY_PATH). Le warm-up qui échoue dessus avant
+          # la compile rust est NORMAL (il est continue-on-error).
           OK=0
           for i in 1 2 3; do
             rm -rf src-tauri/gen/android
-            if npx -y @tauri-apps/cli@2.13.0 android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
+            if npx -y @tauri-apps/cli@2.13.0 android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/settings.gradle; then
               OK=1; break
             fi
             echo "init tentative $i incomplete — sortie :" | tee -a "$LOG"
@@ -123,12 +123,12 @@ jobs:
             exit 1
           fi
           tail -n 15 init.log | tee -a "$LOG"
-      - name: Gradle patch — JitPack (library-android)
+      - name: Gradle patch — m2 local (library-android épinglé) + init script repos
         shell: bash
         run: |
           set -o pipefail
           {
-            echo "=== STEP: gradle patch (jitpack) ==="
+            echo "=== STEP: gradle patch (m2 + init script) ==="
             python3 - <<'PY'
           import os, subprocess, sys
           ver = 'master-5024ace292-1'
@@ -148,12 +148,25 @@ jobs:
               open(pom, 'w', encoding='utf-8').write(s)
               os.remove(pom + '.tmp')
           print('library-android installe en m2 local, version epinglee')
-          p = 'src-tauri/gen/android/build.gradle.kts'
-          s = open(p, encoding='utf-8').read()
-          if 'jitpack.io' not in s:
-              s += '\nallprojects {\n    repositories {\n        mavenLocal()\n        maven(url = "https://jitpack.io")\n    }\n}\n'
-              open(p, 'w', encoding='utf-8').write(s)
-          print('jitpack+mavenLocal patch OK')
+          # Les dépôts du projet généré sont gérés au niveau SETTINGS
+          # (dependencyResolutionManagement) : un bloc allprojects en project
+          # level est ignoré. Un INIT SCRIPT gradle s'applique à TOUTES les
+          # invocations (warm-up, tauri android build, fallback) et complète
+          # les dépôts settings dans settingsEvaluated — mavenLocal d'abord
+          # (le pom épinglé y est), puis jitpack (NiceHttp, NewPipeExtractor).
+          init_gradle = os.path.expanduser('~/.gradle/init.gradle.kts')
+          os.makedirs(os.path.dirname(init_gradle), exist_ok=True)
+          open(init_gradle, 'w', encoding='utf-8').write(
+              'gradle.settingsEvaluated {\n'
+              '    dependencyResolutionManagement {\n'
+              '        repositories {\n'
+              '            mavenLocal()\n'
+              '            maven(url = "https://jitpack.io")\n'
+              '        }\n'
+              '    }\n'
+              '}\n'
+          )
+          print('init.gradle.kts écrit :', init_gradle)
           PY
           } 2>&1 | tee -a "$LOG"
       - name: Warm Gradle dependency cache (best effort, never fails the job)

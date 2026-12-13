@@ -70,13 +70,14 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # Même garde que build-apk : l'init peut sortir 0 alors que le
-          # projet généré est incomplet (mort réseau pendant l'install des
-          # cibles rust) — on vérifie tauri.settings.gradle et on retente.
+          # Garde : settings.gradle = artefact de l'init. NOTE —
+          # `tauri.settings.gradle` est écrit par tauri-build pendant la
+          # compile Rust android, PAS par l'init ; le warm-up qui échoue
+          # dessus avant la compile est NORMAL (continue-on-error).
           OK=0
           for i in 1 2 3; do
             rm -rf src-tauri/gen/android
-            if npx -y @tauri-apps/cli@2.13.0 android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/tauri.settings.gradle; then
+            if npx -y @tauri-apps/cli@2.13.0 android init --ci > init.log 2>&1 && test -f src-tauri/gen/android/settings.gradle; then
               OK=1; break
             fi
             echo "init tentative $i incomplete — sortie :"
@@ -89,7 +90,7 @@ jobs:
             exit 1
           fi
           tail -n 5 init.log
-      - name: Gradle patch — JitPack (library-android)
+      - name: Gradle patch — m2 local (library-android épinglé) + init script repos
         shell: bash
         run: |
           set -o pipefail
@@ -110,12 +111,23 @@ jobs:
               open(pom, 'w', encoding='utf-8').write(s)
               os.remove(pom + '.tmp')
           print('library-android installe en m2 local, version epinglee')
-          p = 'src-tauri/gen/android/build.gradle.kts'
-          s = open(p, encoding='utf-8').read()
-          if 'jitpack.io' not in s:
-              s += '\nallprojects {\n    repositories {\n        mavenLocal()\n        maven(url = "https://jitpack.io")\n    }\n}\n'
-              open(p, 'w', encoding='utf-8').write(s)
-          print('jitpack+mavenLocal patch OK')
+          # Dépôts au niveau SETTINGS (dependencyResolutionManagement) : un
+          # bloc allprojects project-level est ignoré. L'init script gradle
+          # s'applique à toutes les invocations et complète les dépôts
+          # settings dans settingsEvaluated (mavenLocal d'abord, puis jitpack).
+          init_gradle = os.path.expanduser('~/.gradle/init.gradle.kts')
+          os.makedirs(os.path.dirname(init_gradle), exist_ok=True)
+          open(init_gradle, 'w', encoding='utf-8').write(
+              'gradle.settingsEvaluated {\n'
+              '    dependencyResolutionManagement {\n'
+              '        repositories {\n'
+              '            mavenLocal()\n'
+              '            maven(url = "https://jitpack.io")\n'
+              '        }\n'
+              '    }\n'
+              '}\n'
+          )
+          print('init.gradle.kts écrit :', init_gradle)
           PY
       - name: Gradle warm-up (best effort)
         continue-on-error: true
