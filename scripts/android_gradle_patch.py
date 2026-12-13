@@ -165,6 +165,57 @@ def bump_files():
     return changed
 
 
+# Dépôts : le projet généré déclare ses propres repositories au niveau
+# PROJET (root build.gradle.kts : allprojects + buildscript). En mode
+# PREFER_PROJECT (défaut), ces dépôts project-level écrasent ceux du
+# settings/init script — run 49062555404 : « Could not find
+# library-android… Searched in: dl.google.com, repo.maven.apache.org »
+# alors que mavenLocal+jitpack étaient déclarés dans l'init script.
+# On injecte donc mavenLocal + jitpack DIRECTEMENT dans chaque bloc
+# repositories du projet généré qui en manque.
+
+def patch_repositories():
+    """Injecte mavenLocal + jitpack dans chaque bloc repositories project."""
+    changed = 0
+    for gp in gradle_files():
+        with open(gp, encoding='utf-8', errors='ignore') as fh:
+            lines = fh.readlines()
+        out = []
+        touched = False
+        i = 0
+        while i < len(lines):
+            ln = lines[i]
+            out.append(ln)
+            m = re.match(r'^(\s*)repositories\s*\{\s*$', ln)
+            if m:
+                depth = 1
+                j = i + 1
+                block_end = None
+                while j < len(lines):
+                    depth += lines[j].count('{') - lines[j].count('}')
+                    if depth <= 0:
+                        block_end = j
+                        break
+                    j += 1
+                if block_end is not None:
+                    block = ''.join(lines[i:block_end + 1])
+                    if (('mavenCentral()' in block or 'google()' in block)
+                            and 'jitpack.io' not in block
+                            and 'mavenLocal()' not in block):
+                        indent = m.group(1) + '    '
+                        out.append(indent + 'mavenLocal()\n')
+                        out.append(indent + 'maven(url = "https://jitpack.io")\n')
+                        touched = True
+                        print('repos +:', os.path.relpath(gp, REPO_ROOT))
+            i += 1
+        if touched:
+            with open(gp, 'w', encoding='utf-8') as fh:
+                fh.writelines(out)
+            changed += 1
+    print('patch repositories : %d fichier(s) modifié(s)' % changed)
+    return changed
+
+
 def install_shim():
     """gradlew -> gradlew.real + shim qui ré-applique les bumps à chaque appel."""
     gw = os.path.join(GEN_ANDROID, 'gradlew')
@@ -198,11 +249,13 @@ def install_shim():
 def main():
     if '--bump-only' in sys.argv[1:]:
         bump_files()
+        patch_repositories()
         return
     print('== android_gradle_patch ==')
     install_m2()
     write_init_script()
     bump_files()
+    patch_repositories()
     install_shim()
 
 
