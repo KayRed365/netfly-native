@@ -18,7 +18,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
-import androidx.media3.exoplayer.trackselection.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.ui.PlayerView
 
 /**

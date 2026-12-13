@@ -94,6 +94,30 @@ object Cs3Host {
     }
 
     /** Port de PluginExecutor.invokeLoad : load(Context) déclaré d'abord, load() ensuite. */
+    /**
+     * Affecte un champ du plugin par réflexion, en tolérant l'absence :
+     * CloudStream déclare `filename` dans ses versions récentes, pas toujours
+     * sur le champ exact ni avec le même type — un échec ne doit jamais
+     * empêcher le chargement du plugin (best effort).
+     */
+    private fun setFieldBestEffort(cls: Class<*>, instance: Any, name: String, value: String) {
+        var c: Class<*>? = cls
+        while (c != null) {
+            try {
+                val f = c.getDeclaredField(name)
+                f.isAccessible = true
+                f.set(instance, value)
+                return
+            } catch (_: NoSuchFieldException) {
+                c = c.superclass
+            } catch (t: Throwable) {
+                Log.w(TAG, "setField '$name' rejected on ${cls.name}: ${t.message}")
+                return
+            }
+        }
+        Log.i(TAG, "no field '$name' on ${cls.name} (best effort, ignoré)")
+    }
+
     private fun invokeLoad(context: Context, cls: Class<*>, instance: Any): String? {
         for (m in cls.declaredMethods) {
             if (m.name != "load" || m.isBridge || m.isSynthetic) continue
@@ -414,7 +438,9 @@ object Cs3Host {
                 ?: throw IllegalStateException("no method '$method' with $count arg(s) on ${target.javaClass.name}")
             val params = m.parameterTypes
             val converted = (0 until count).map { i -> convertArg(arr.opt(i), params[i]) }.toTypedArray()
-            val raw = withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) { callBlocking(target, m, *converted) }
+            val raw = runBlocking {
+                withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) { callBlocking(target, m, *converted) }
+            }
             out["result"] = raw?.toString()
             out["ok"] = true
         } catch (t: Throwable) {
@@ -547,8 +573,10 @@ object Cs3Host {
             val m = findMethod(target.javaClass, "loadLinks", 4)
                 ?: throw IllegalStateException("provider has no loadLinks(data, isCasting, subCb, cb)")
             val t0 = System.currentTimeMillis()
-            val accepted = withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) {
-                callBlocking(target, m, data, java.lang.Boolean.FALSE, subCb, linkCb)
+            val accepted = runBlocking {
+                withTimeoutOrNull(LOAD_LINKS_TIMEOUT_MS) {
+                    callBlocking(target, m, data, java.lang.Boolean.FALSE, subCb, linkCb)
+                }
             }
             if (accepted == null && links.isEmpty()) {
                 out["timeoutMs"] = LOAD_LINKS_TIMEOUT_MS
@@ -600,11 +628,13 @@ object Cs3Host {
                 logCapture(link)
             }
             val t0 = System.currentTimeMillis()
-            val accepted = withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
-                if (m.parameterTypes.size == 4) {
-                    callBlocking(null, m, url, referer, subCb, linkCb)
-                } else {
-                    callBlocking(null, m, url, subCb, linkCb)
+            val accepted = runBlocking {
+                withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
+                    if (m.parameterTypes.size == 4) {
+                        callBlocking(null, m, url, referer, subCb, linkCb)
+                    } else {
+                        callBlocking(null, m, url, subCb, linkCb)
+                    }
                 }
             }
             if (accepted == null && links.isEmpty()) {
