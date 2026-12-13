@@ -174,6 +174,15 @@ gradle.projectsLoaded {
                 force 'org.jetbrains.kotlin:kotlin-gradle-plugin-api:@@KVER@@'
             }
         }
+        // AGP 9.5.2 tire transitivement kotlin-gradle-plugin 2.2.10 (runtime)
+        // et l'applique aux modules qui ont des sources Kotlin : le compilateur
+        // reel vient de la configuration kotlinCompilerClasspath du projet.
+        proj.configurations.matching { it.name == 'kotlinCompilerClasspath' }.all { configuration ->
+            configuration.resolutionStrategy {
+                force 'org.jetbrains.kotlin:kotlin-compiler-embeddable:@@KVER@@'
+                force 'org.jetbrains.kotlin:kotlin-compiler:@@KVER@@'
+            }
+        }
     }
     // Preuve de la version réellement résolue : listener afterResolve (pas de
     // pré-résolution eager — résoudre le classpath AVANT l'évaluation du

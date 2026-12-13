@@ -1,6 +1,11 @@
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.android")
+    // Version EXPLICITE : AGP 9.5.2 tire transitivement kotlin-gradle-plugin
+    // 2.2.10 (runtime) et c'est CETTE instance qui compile les sources Kotlin
+    // du plugin, malgre le classpath root force a 2.4.0 (metadata 2.4.0 de
+    // library-android illisible par le compilateur 2.2.x, runs CI
+    // 49065412407 / 49069117419). Le pinned 2.4.0 court-circuite AGP.
+    id("org.jetbrains.kotlin.android") version "2.4.0"
 }
 
 android {
