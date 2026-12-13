@@ -148,6 +148,20 @@ jobs:
               open(pom, 'w', encoding='utf-8').write(s)
               os.remove(pom + '.tmp')
           print('library-android installe en m2 local, version epinglee')
+          # Kotlin UNIFIÉ 2.4.21 partout (buildscript, buildSrc, plugins) :
+          # library-android expose des métadonnées 2.4.0 — le compilateur 2.2.0
+          # d'un sous-module ne peut même plus lire kotlin-stdlib (les symboles
+          # de base deviennent 'Unresolved reference').
+          import glob, re
+          KVER = '2.4.21'
+          for gp in (glob.glob('src-tauri/gen/android/**/*.gradle.kts', recursive=True)
+                     + glob.glob('src-tauri/gen/android/**/*.gradle', recursive=True)):
+              gs = open(gp, encoding='utf-8', errors='ignore').read()
+              gs2 = re.sub(r'(kotlin-gradle-plugin:)[0-9]+\.[0-9]+(\.[0-9]+)?', r'\g<1>' + KVER, gs)
+              gs2 = re.sub(r'(org\.jetbrains\.kotlin\.android"\) version ")[0-9]+\.[0-9]+(\.[0-9]+)?"', r'\g<1>' + KVER + '"', gs2)
+              if gs2 != gs:
+                  open(gp, 'w', encoding='utf-8').write(gs2)
+                  print('kotlin bump ->', KVER, ':', gp)
           # Les dépôts project-level (allprojects, google+mavenCentral dans le
           # template) PRIMENT sur les settings : avec PREFER_PROJECT, mes ajouts
           # settings-level (init script) sont IGNORÉS pour :app et les plugins.
