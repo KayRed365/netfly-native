@@ -249,7 +249,7 @@ mod mobile {
 /// système via tauri-plugin-android-installer (ACTION_VIEW + package-archive).
 #[cfg(target_os = "android")]
 mod android {
-    use super::{mobile, Progress};
+    use super::Progress;
     use std::io::Write;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -355,11 +355,5 @@ mod android {
         app.android_installer()
             .install(InstallRequest { path: dest.display().to_string() })
             .map_err(|e| format!("lancement de l'installateur impossible : {e}"))
-    }
-
-    /// Vérifie la mise à jour sans l'installer (statut / débogage).
-    #[allow(dead_code)]
-    pub async fn check_update(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
-        mobile::check(app).await
     }
 }

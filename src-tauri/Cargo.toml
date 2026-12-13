@@ -60,7 +60,10 @@ tauri-plugin-netflyplayer = { path = "plugins/netflyplayer" }
 # (signature fixe). REQUEST_INSTALL_PACKAGES et le FileProvider sont déclarés
 # par le manifeste du plugin lui-même ; la permission Tauri
 # `android-installer:default` vit dans capabilities/android.json.
-tauri-plugin-android-installer = "0.1"
+# Vendored (plugins/android-installer) : le build.gradle.kts du crate
+# crates.io casse avec KGP 2.4 (kotlinOptions → erreur de script), la copie
+# locale embarque le DSL compilerOptions.
+tauri-plugin-android-installer = { path = "plugins/android-installer" }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # Desktop only.

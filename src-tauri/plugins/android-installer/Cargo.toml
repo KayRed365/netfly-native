@@ -1,0 +1,27 @@
+[package]
+name = "tauri-plugin-android-installer"
+version = "0.1.0"
+authors = ["iMalFect <me@imal.dev>"]
+description = "Tauri v2 plugin to install Android APKs from a local path (in-app self-update / sideload)."
+edition = "2021"
+rust-version = "1.77.2"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/iMalFect/tauri-plugin-android-installer"
+homepage = "https://github.com/iMalFect/tauri-plugin-android-installer"
+keywords = ["tauri", "plugin", "android", "apk", "installer"]
+categories = ["gui", "os"]
+# Vendored (copie de crates.io 0.1.0) : le build.gradle.kts du crate utilise
+# l'ancien DSL `kotlinOptions { jvmTarget = "1.8" }`, qui est une ERREUR de
+# script avec le Kotlin Gradle Plugin 2.4 force par notre pipeline
+# (library-android). La copie locale embarque le DSL compilerOptions
+# (cf. android/build.gradle.kts) et suit le meme chemin que
+# tauri-plugin-netflyplayer.
+links = "tauri-plugin-android-installer"
+
+[dependencies]
+tauri = { version = "2.11.3" }
+serde = "1.0"
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2.6.3", features = ["build"] }

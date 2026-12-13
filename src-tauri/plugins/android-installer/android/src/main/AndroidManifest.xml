@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Required to fire the package-install intent (API 23+). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <!-- Self-contained provider with a unique authority AND a unique class
+             name (InstallerFileProvider) so it never clashes with a FileProvider
+             the host app may already declare. The manifest merger keys providers
+             by android:name, so reusing androidx.core.content.FileProvider here
+             would make it drop one authority on merge. -->
+        <provider
+            android:name="dev.imal.tauri.androidinstaller.InstallerFileProvider"
+            android:authorities="${applicationId}.installer.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/installer_file_paths" />
+        </provider>
+    </application>
+
+</manifest>
