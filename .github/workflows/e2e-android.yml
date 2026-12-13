@@ -127,7 +127,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          npx -y @tauri-apps/cli@2.13.0 android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"
+          # Retry : Maven Central repond 429 (Too Many Requests) aux runners
+          # GitHub ; kotlin-dsl 6.7.13 (Gradle 9.9.2) resout kotlin-stdlib
+          # 2.4.21 au premier configure de buildSrc - 3 tentatives absorbent
+          # la fenetre de throttling.
+          for attempt in 1 2 3; do
+            echo "--- tauri android build attempt $attempt/3 ---" | tee -a "$LOG"
+            if npx -y @tauri-apps/cli@2.13.0 android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"; then
+              break
+            fi
+            sleep $((attempt * 30))
+          done
           find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; | tee -a "$LOG"
       - name: Collecte l'APK
         shell: bash

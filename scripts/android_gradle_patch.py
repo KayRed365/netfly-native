@@ -128,21 +128,77 @@ def install_m2():
 
 
 def write_init_script():
-    """Dépôts injectés dans toutes les invocations Gradle (settingsEvaluated)."""
-    init = os.path.join(os.path.expanduser('~'), '.gradle', 'init.gradle.kts')
-    os.makedirs(os.path.dirname(init), exist_ok=True)
+    """Init script Gradle : dépôts + FORCE de la version Kotlin.
+
+    Deux raisons d'un init script plutôt que de patcher les fichiers du
+    projet généré (le shim gradlew) :
+    - le CLI Tauri RÉ-GÉNÈRE gen/android (gradlew compris, template 2.2.10
+      restauré) juste avant d'invoquer Gradle : le shim est bypassé et le
+      configuration-cache rejoue ensuite la config 2.2.x pour toutes les
+      invocations suivantes (run 49063817212 : compileReleaseKotlin avec
+      le compilateur 2.2.0 malgré le bump) ;
+    - l'init script s'applique à TOUTES les invocations, avant l'évaluation
+      des build scripts : la force s'applique donc à la première comme aux
+      suivantes.
+    """
+    gradle_dir = os.path.join(os.path.expanduser('~'), '.gradle')
+    os.makedirs(gradle_dir, exist_ok=True)
+    # Nettoyage de l'ancien init .kts (contenu remplacé par ce fichier .gradle).
+    for stale in ('init.gradle.kts',):
+        stale_path = os.path.join(gradle_dir, stale)
+        if os.path.exists(stale_path):
+            os.remove(stale_path)
+    init = os.path.join(gradle_dir, 'init.gradle')
+    groovy = (
+        "// Écrit par scripts/android_gradle_patch.py (build-apk / e2e-android).\n"
+        "// 1. Dépôts : mavenLocal (library-android épinglé) + jitpack, injectés au\n"
+        "//    niveau settings pour toutes les invocations Gradle.\n"
+        "gradle.settingsEvaluated { settings ->\n"
+        "    settings.dependencyResolutionManagement {\n"
+        "        repositories {\n"
+        "            mavenLocal()\n"
+        "            maven { url 'https://jitpack.io' }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "// 2. Force le Kotlin Gradle Plugin sur " + KVER + " : le template Tauri\n"
+        "//    épingle 2.2.10 et le CLI le ré-écrit à chaque build ; library-android\n"
+        "//    est compilée avec Kotlin " + KVER + " (metadata 2.4.0 illisible par 2.2.x).\n"
+        "gradle.projectsLoaded {\n"
+        "    rootProject.buildscript.configurations.all { configuration ->\n"
+        "        configuration.resolutionStrategy {\n"
+        "            force 'org.jetbrains.kotlin:kotlin-gradle-plugin:" + KVER + "'\n"
+        "            force 'org.jetbrains.kotlin:kotlin-gradle-plugin-api:" + KVER + "'\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
     with open(init, 'w', encoding='utf-8') as fh:
-        fh.write(
-            'gradle.settingsEvaluated {\n'
-            '    dependencyResolutionManagement {\n'
-            '        repositories {\n'
-            '            mavenLocal()\n'
-            '            maven(url = "https://jitpack.io")\n'
-            '        }\n'
-            '    }\n'
-            '}\n'
-        )
+        fh.write(groovy)
     print('init script écrit :', init)
+
+
+def write_settings_stub():
+    """Stub tauri.settings.gradle pour que le warm-up atteigne buildSrc.
+
+    Le fichier n'est écrit par tauri-build que pendant la compilation Rust
+    android (generate_gradle_files). Sans lui, le warm-up échoue à
+    l'évaluation des settings et ne pré-résout jamais les dépendances de
+    buildSrc (kotlin-dsl / kotlin-stdlib 2.4.21) — Maven Central répond
+    429 aux runners GitHub, le build réel n'a alors qu'une seule tentative.
+    generate_gradle_files réécrit le vrai fichier pendant la compile Rust.
+    """
+    p = os.path.join(GEN_ANDROID, 'tauri.settings.gradle')
+    if os.path.exists(p):
+        return
+    with open(p, 'w', encoding='utf-8') as fh:
+        fh.write(
+            '// Stub écrit par scripts/android_gradle_patch.py : permet au warm-up\n'
+            '// (4 tentatives) de configurer buildSrc et de pré-résoudre kotlin-dsl.\n'
+            '// generate_gradle_files réécrit ce fichier pendant la compile Rust.\n'
+        )
+    print('stub tauri.settings.gradle écrit')
 
 
 def bump_files():
@@ -256,6 +312,7 @@ def main():
     write_init_script()
     bump_files()
     patch_repositories()
+    write_settings_stub()
     install_shim()
 
 
