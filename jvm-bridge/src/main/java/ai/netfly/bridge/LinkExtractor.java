@@ -30,7 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 final class LinkExtractor {
     private LinkExtractor() {}
 
-    private static Object callbackProxy(ClassLoader loader, List<Object> sink, String tag) throws Exception {
+    static Object callbackProxy(ClassLoader loader, List<Object> sink, String tag) throws Exception {
         Class<?> fn1 = Class.forName("kotlin.jvm.functions.Function1", true, loader);
         InvocationHandler handler = (proxy, method, args) -> {
             if ("invoke".equals(method.getName()) && args != null && args.length == 1 && args[0] != null) {
@@ -123,6 +123,13 @@ final class LinkExtractor {
      * internally. This is the `extractUrl` bridge action applied to the
      * non-plugin sources returned by the API (french-stream embeds, ...).
      * No plugin is required: the registry ships inside library-jvm.
+     *
+     * <p>Règle QA (2026-12, MISSION FINALE) : si le premier extracteur choisi
+     * par la bibliothèque échoue, la chaîne familiale essaie TOUS les autres
+     * extracteurs dont le domaine couvre l'URL (même famille de domaines),
+     * chacun avec deux passes de Referer, et trace chaque tentative
+     * {@code [extract-attempt]} — l'iframe n'est un repli que si TOUS ont
+     * échoué.
      */
     static Map<String, Object> extractUrl(String url, String referer) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -167,6 +174,29 @@ final class LinkExtractor {
                     out.put("missingClass", String.valueOf(x.getMessage()).replace('/', '.'));
                     break;
                 }
+            }
+        }
+        // Chaîne familiale : le premier extracteur choisi par la bibliothèque a
+        // échoué (ou n'a rien émis de lisible) -> TOUS les autres candidats du
+        // domaine/famille sont essayés avant de conclure à l'iframe.
+        if (!Boolean.TRUE.equals(out.get("ok"))) {
+            List<Object> familyLinks = new ArrayList<>();
+            List<Object> familySubs = new ArrayList<>();
+            ExtractorFamily.Outcome fam = ExtractorFamily.run(url, referer, familyLinks, familySubs);
+            out.put("familyAttempts", fam.attempts());
+            out.put("familyTried", fam.tried());
+            if (fam.ok()) {
+                List<Map<String, Object>> sources = describeLinks(fam.links());
+                out.put("links", sources);
+                out.put("linkCount", sources.size());
+                out.put("extractorsUsed", distinctHosts(sources));
+                out.put("subtitles", describeSubtitles(familySubs));
+                out.put("directCount", sources.stream().filter(s -> "hls".equals(s.get("type")) || "mp4".equals(s.get("type"))).count());
+                out.put("ok", true);
+                out.put("extractor", fam.extractor());
+                out.remove("error");
+            } else if (!out.containsKey("error")) {
+                out.put("error", "tous les extracteurs du domaine ont échoué (" + fam.tried() + " tentatives) — repli iframe");
             }
         }
         return out;
@@ -241,10 +271,13 @@ final class LinkExtractor {
 
     private static String firstNonBlank(String a, String b) { return a != null && !a.isBlank() ? a : b; }
 
-    private static String str(Object target, String getter) {
+    static String str(Object target, String getter) {
         try { Method g = target.getClass().getMethod(getter); g.setAccessible(true); Object v = g.invoke(target); return v == null ? null : String.valueOf(v); }
         catch (Exception ignored) { return null; }
     }
+
+    /** Type d'un flux d'après l'URL seule (aides pour la chaîne multi-extracteurs). */
+    static String typeOfUrl(String url) { return typeOf(url, null); }
 
     private static Integer num(Object target, String getter) {
         try { Method g = target.getClass().getMethod(getter); g.setAccessible(true); Object v = g.invoke(target); return v instanceof Number n ? n.intValue() : null; }
