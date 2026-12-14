@@ -44,9 +44,10 @@ jobs:
       # Le job ne se contente pas de produire un artefact : il PROUVE que le
       # registre library-jvm se charge (324 extracteurs) et que le matching
       # par famille répond (Uqload) — un jar aveugle ne serait pas une preuve.
+      # NB : Runner écrit ses traces sur stderr -> 2>&1 avant le tee.
       - name: Smoke test — registre + candidats
         run: |
-          java -cp "resolver-jvm/resolver.jar:resolver-jvm/libs/*" ai.netfly.resolver.Runner candidates 'https://uqload.to/embed-qz3azq4vhm0c.html' | tee candidates.log
+          java -cp "resolver-jvm/resolver.jar:resolver-jvm/libs/*" ai.netfly.resolver.Runner candidates 'https://uqload.to/embed-qz3azq4vhm0c.html' 2>&1 | tee candidates.log
           grep -q 'Uqload' candidates.log
 
       - name: Commit du jar reconstruit (si changé)

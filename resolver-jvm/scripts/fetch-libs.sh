@@ -49,9 +49,10 @@ dl "$MC/dev/whyoleg/cryptography/cryptography-provider-base-jvm/0.6.0/cryptograp
 dl "$MC/dev/whyoleg/cryptography/cryptography-provider-jdk-jvm/0.6.0/cryptography-provider-jdk-jvm-0.6.0.jar" cryptography-provider-jdk-jvm.jar
 dl "$MC/dev/whyoleg/cryptography/cryptography-provider-optimal-jvm/0.6.0/cryptography-provider-optimal-jvm-0.6.0.jar" cryptography-provider-optimal-jvm.jar
 dl "$MC/dev/whyoleg/cryptography/cryptography-random-jvm/0.6.0/cryptography-random-jvm-0.6.0.jar" cryptography-random-jvm.jar
-# QA (2026-12) : androidx annotation-jvm 1.10.0 n'existe PAS sur Maven Central
-# (404) ; la version réellement utilisée est 1.9.1 (cf. README « Versions »).
-dl "$MC/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar" annotation-jvm.jar
+# QA (2026-12) : androidx annotation-jvm N'EST PAS sur Maven Central (404
+# vérifié en CI) — l'artefact vit sur le Google Maven. La 1.10.0 n'existe pas
+# non plus ; la version réellement utilisée est 1.9.1 (cf. README « Versions »).
+dl "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.9.1/annotation-jvm-1.9.1.jar" annotation-jvm.jar
 dl "$MC/org/slf4j/slf4j-api/2.0.13/slf4j-api-2.0.13.jar" slf4j-api.jar
 # JitPack (NiceHttp + NewPipeExtractor)
 dl "https://jitpack.io/com/github/Blatzar/NiceHttp/0.4.18/NiceHttp-0.4.18.jar" NiceHttp.jar
