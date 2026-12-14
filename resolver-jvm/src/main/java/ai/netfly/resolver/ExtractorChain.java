@@ -58,6 +58,14 @@ public final class ExtractorChain {
     public static final long ATTEMPT_MS = 14_000;
     /** Budget d'un fetch de page (page-walker). */
     public static final long WALKER_MS = 12_000;
+    /**
+     * QA Partie B (2026-12) : Moviez répond lentement aux IP datacenter —
+     * mesure réelle sur Gravity Falls S1E1 : page 21 s puis POST /api/v2/stream
+     * 25 s (HLS obtenu à la main). Les anciens budgets (12 s / 25 s) coupaient
+     * avant le flux : l'extracteur échouait alors que l'hébergeur est vivant.
+     */
+    public static final long MOVIEZ_PAGE_MS = 30_000;
+    public static final long MOVIEZ_POST_MS = 40_000;
 
     private ExtractorChain() {}
 
@@ -387,7 +395,10 @@ public final class ExtractorChain {
 
     private static AttemptOutcome moviezOnce(String url, String referer) {
         try {
-            String html = fetchPage(url, referer, WALKER_MS);
+            // QA Partie B (2026-12) : budgets Moviez portés à MOVIEZ_PAGE_MS /
+            // MOVIEZ_POST_MS — mesure réelle Gravity Falls S1E1 : page 21 s,
+            // POST 25 s. L'ancien budget 12 s (WALKER_MS) coupait avant le flux.
+            String html = fetchPage(url, referer, MOVIEZ_PAGE_MS);
             Matcher m = P2_TOKEN.matcher(html);
             if (!m.find()) return new AttemptOutcome(false, "token P2 absent", List.of());
             Map<String, String> cfg = parseFlatJson(m.group(1));
@@ -396,7 +407,7 @@ public final class ExtractorChain {
             var conn = (java.net.HttpURLConnection) new URL(absoluteUrl(url, "/api/v2/stream")).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(25_000);
+            conn.setReadTimeout((int) MOVIEZ_POST_MS);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("User-Agent", BROWSER_UA);

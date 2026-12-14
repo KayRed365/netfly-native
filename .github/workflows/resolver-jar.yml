@@ -1,0 +1,62 @@
+name: resolver-jar
+
+# QA (2026-12) : resolver.jar est committé pour un build Docker instantané,
+# mais reconstruit automatiquement dès que les sources changent — sinon le
+# service Railway déployé tournerait avec un jar périmé après un commit src.
+# Les déclencheurs ne listent PAS resolver.jar lui-même : le commit du jar par
+# ce workflow ne redéclenche rien (pas de boucle).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "resolver-jvm/src/**"
+      - "resolver-jvm/scripts/fetch-libs.sh"
+      - "resolver-jvm/scripts/build-jar.sh"
+      - ".github/workflows/resolver-jar.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: resolver-jar-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    name: Rebuild resolver.jar (JDK 21) + smoke test registre
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Télécharger les libs publiques (JitPack / Maven Central)
+        run: bash resolver-jvm/scripts/fetch-libs.sh
+
+      - name: Reconstruire resolver.jar
+        run: bash resolver-jvm/scripts/build-jar.sh
+
+      # Le job ne se contente pas de produire un artefact : il PROUVE que le
+      # registre library-jvm se charge (324 extracteurs) et que le matching
+      # par famille répond (Uqload) — un jar aveugle ne serait pas une preuve.
+      - name: Smoke test — registre + candidats
+        run: |
+          java -cp "resolver-jvm/resolver.jar:resolver-jvm/libs/*" ai.netfly.resolver.Runner candidates 'https://uqload.to/embed-qz3azq4vhm0c.html' | tee candidates.log
+          grep -q 'Uqload' candidates.log
+
+      - name: Commit du jar reconstruit (si changé)
+        run: |
+          if git diff --quiet resolver-jvm/resolver.jar; then
+            echo "resolver.jar inchangé — rien à committer"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add resolver-jvm/resolver.jar
+            git commit -m "resolver-jvm: rebuild resolver.jar (CI, sources ${GITHUB_SHA::7})"
+            git push
+          fi
