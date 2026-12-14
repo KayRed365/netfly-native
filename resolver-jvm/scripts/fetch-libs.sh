@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Télécharge library-jvm (CloudStream) + dépendances runtime pour valider
+# l'extraction en local. Aucune sortie ne contient de secret.
+set -euo pipefail
+OUT=/home/z/my-project/work/resolver-jvm/libs
+mkdir -p "$OUT"
+cd "$OUT"
+CS_VERSION="${CLOUDSTREAM_LIBRARY_VERSION:-master-5024ace292-1}"
+CS_BASE="https://jitpack.io/com/github/recloudstream/cloudstream/library-jvm"
+
+dl() { # url -> fichier ; -f pour échouer visiblement
+  local url="$1" out="$2"
+  if [[ -s "$out" ]]; then echo "ok (cache) $out"; return 0; fi
+  curl -fL --silent --show-error --retry 4 --retry-delay 8 --connect-timeout 30 --max-time 600 -o "$out" "$url" \
+    && echo "ok $out ($(wc -c < "$out" | tr -d ' ') o)" || echo "ECHEC $url"
+}
+
+dl "$CS_BASE/$CS_VERSION/library-jvm-$CS_VERSION.jar" cloudstream-library.jar
+# Maven Central
+MC=https://repo1.maven.org/maven2
+dl "$MC/org/jetbrains/kotlin/kotlin-stdlib/2.4.0/kotlin-stdlib-2.4.0.jar" kotlin-stdlib.jar
+dl "$MC/org/jetbrains/kotlin/kotlin-reflect/2.4.0/kotlin-reflect-2.4.0.jar" kotlin-reflect.jar
+dl "$MC/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0.jar" kotlinx-coroutines-core-jvm.jar
+dl "$MC/org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.11.0/kotlinx-serialization-json-jvm-1.11.0.jar" kotlinx-serialization-json-jvm.jar
+dl "$MC/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.11.0/kotlinx-serialization-core-jvm-1.11.0.jar" kotlinx-serialization-core-jvm.jar
+dl "$MC/org/jetbrains/kotlinx/atomicfu-jvm/0.33.0/atomicfu-jvm-0.33.0.jar" atomicfu-jvm.jar
+dl "$MC/org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.8.0/kotlinx-datetime-jvm-0.8.0.jar" kotlinx-datetime-jvm.jar
+dl "$MC/org/jetbrains/kotlinx/kotlinx-io-core-jvm/0.9.1/kotlinx-io-core-jvm-0.9.1.jar" kotlinx-io-core-jvm.jar
+dl "$MC/org/jetbrains/kotlinx/kotlinx-io-bytestring-jvm/0.9.1/kotlinx-io-bytestring-jvm-0.9.1.jar" kotlinx-io-bytestring-jvm.jar
+dl "$MC/com/fleeksoft/ksoup/ksoup-jvm/0.2.6/ksoup-jvm-0.2.6.jar" ksoup-jvm.jar
+dl "$MC/io/ktor/ktor-http-jvm/3.5.0/ktor-http-jvm-3.5.0.jar" ktor-http-jvm.jar
+dl "$MC/io/ktor/ktor-utils-jvm/3.5.0/ktor-utils-jvm-3.5.0.jar" ktor-utils-jvm.jar
+dl "$MC/io/ktor/ktor-io-jvm/3.5.0/ktor-io-jvm-3.5.0.jar" ktor-io-jvm.jar
+dl "$MC/org/jsoup/jsoup/1.22.1/jsoup-1.22.1.jar" jsoup.jar
+dl "$MC/com/fasterxml/jackson/module/jackson-module-kotlin/2.13.1/jackson-module-kotlin-2.13.1.jar" jackson-module-kotlin.jar
+dl "$MC/com/fasterxml/jackson/core/jackson-databind/2.13.1/jackson-databind-2.13.1.jar" jackson-databind.jar
+dl "$MC/com/fasterxml/jackson/core/jackson-core/2.13.1/jackson-core-2.13.1.jar" jackson-core.jar
+dl "$MC/com/fasterxml/jackson/core/jackson-annotations/2.13.1/jackson-annotations-2.13.1.jar" jackson-annotations.jar
+dl "$MC/org/mozilla/rhino/1.8.1/rhino-1.8.1.jar" rhino.jar
+dl "$MC/dev/whyoleg/cryptography/cryptography-core-jvm/0.6.0/cryptography-core-jvm-0.6.0.jar" cryptography-core-jvm.jar
+dl "$MC/dev/whyoleg/cryptography/cryptography-provider-optimal-jvm/0.6.0/cryptography-provider-optimal-jvm-0.6.0.jar" cryptography-provider-optimal-jvm.jar
+dl "$MC/androidx/annotation/annotation-jvm/1.10.0/annotation-jvm-1.10.0.jar" annotation-jvm.jar
+dl "$MC/org/slf4j/slf4j-api/2.0.13/slf4j-api-2.0.13.jar" slf4j-api.jar
+dl "$MC/org/jetbrains/kotlin/kotlinx-coroutines-android/1.11.0/kotlinx-coroutines-android-1.11.0.jar" /dev/null 2>/dev/null || true
+# JitPack (NiceHttp + NewPipeExtractor)
+dl "https://jitpack.io/com/github/Blatzar/NiceHttp/0.4.18/NiceHttp-0.4.18.jar" NiceHttp.jar
+dl "https://jitpack.io/com/github/teamnewpipe/NewPipeExtractor/v0.26.3/NewPipeExtractor-v0.26.3.jar" NewPipeExtractor.jar
+# Dépendances transitives de NiceHttp / NewPipeExtractor (okhttp coroutines + Rhino pour JS)
+dl "$MC/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar" okhttp.jar
+dl "$MC/com/squareup/okio/okio-jvm/3.9.0/okio-jvm-3.9.0.jar" okio-jvm.jar
+dl "$MC/com/squareup/okio/okio/3.9.0/okio-3.9.0.jar" okio.jar
+dl "$MC/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar" gson.jar
+dl "$MC/com/fasterxml/jackson/dataformat/jackson-dataformat-cbor/2.13.1/jackson-dataformat-cbor-2.13.1.jar" jackson-dataformat-cbor.jar
+dl "$MC/org/jetbrains/kotlin/kotlin-stdlib-jdk8/2.4.0/kotlin-stdlib-jdk8-2.4.0.jar" kotlin-stdlib-jdk8.jar 2>/dev/null || true
+dl "$MC/org/jetbrains/kotlin/kotlin-stdlib-jdk7/2.4.0/kotlin-stdlib-jdk7-2.4.0.jar" kotlin-stdlib-jdk7.jar 2>/dev/null || true
+echo "--- inventaire"
+ls -la "$OUT" | awk '{print $5, $9}' | tail -n +2
