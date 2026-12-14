@@ -177,7 +177,11 @@ jobs:
     name: "E2E APK : lancement + ToS + pas de crash (Appium)"
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    # 3 tentatives de 25 min + boot émulateur + setup : le budget précédent
+    # (75 min) annulait le job AVANT la 3e tentative — la session Appium
+    # mourait « d'un timeout » sans jamais atteindre son verdict (QA 2026-12 :
+    # deux annulations d'affilée à ~46 et ~75 min).
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
