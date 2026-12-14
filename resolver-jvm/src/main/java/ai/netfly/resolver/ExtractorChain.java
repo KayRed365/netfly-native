@@ -396,7 +396,7 @@ public final class ExtractorChain {
             var conn = (java.net.HttpURLConnection) new URL(absoluteUrl(url, "/api/v2/stream")).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(15_000);
+            conn.setReadTimeout(25_000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("User-Agent", BROWSER_UA);
