@@ -1007,7 +1007,164 @@ object Cs3Host {
             out["extractorsUsed"] = distinctHosts(partial)
             out["directCount"] = partial.count { it["type"] == "hls" || it["type"] == "mp4" }
         }
+        // Chaîne familiale (règle QA 2026-12) : le premier extracteur choisi par
+        // la bibliothèque a échoué -> TOUS les extracteurs dont le domaine couvre
+        // l'URL (même famille de domaines : uqload.to ↔ uqload.com) sont essayés,
+        // chacun avec deux passes de Referer, avant de conclure à l'iframe.
+        if (out["ok"] != true) {
+            val family = extractFamily(context, url, referer, links, subs)
+            out["familyAttempts"] = family["attempts"]
+            out["familyTried"] = family["tried"]
+            if (family["ok"] == true) {
+                val sources = describeLinks(links)
+                out["links"] = sources
+                out["linkCount"] = sources.size
+                out["extractorsUsed"] = distinctHosts(sources)
+                out["directCount"] = sources.count { it["type"] == "hls" || it["type"] == "mp4" }
+                out["ok"] = true
+                out["extractor"] = family["extractor"]
+                out.remove("error")
+            } else if (!out.containsKey("error")) {
+                out["error"] = "tous les extracteurs du domaine ont échoué (${family["tried"]}) — repli iframe"
+            }
+        }
         Log.i(TAG, "extract $url -> links=${out["linkCount"]} direct=${out["directCount"]} ok=${out["ok"]}")
+        return out
+    }
+
+    /** Étiquette de famille : « strm6.uqload.vc » -> « uqload ». */
+    private fun familyLabel(host: String): String {
+        val parts = host.split('.')
+        return if (parts.size >= 2) parts[parts.size - 2] else host
+    }
+
+    private fun hostOf(url: String): String = try {
+        java.net.URI(url).host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    /**
+     * Chaîne familiale Android : mêmes règles que le résolveur Railway — tous
+     * les extracteurs couvrant le domaine, 2 passes de Referer, logs
+     * `[extract-attempt]`, budget borné par tentative (8 s) et global.
+     */
+    private fun extractFamily(
+        context: Context,
+        url: String,
+        referer: String?,
+        links: MutableList<Any?>,
+        subs: MutableList<Any?>,
+    ): LinkedHashMap<String, Any?> {
+        val out = LinkedHashMap<String, Any?>()
+        val attempts = mutableListOf<Map<String, Any?>>()
+        var tried = 0
+        try {
+            val kt = Class.forName("com.lagradost.cloudstream3.utils.ExtractorApiKt", true, context.classLoader)
+            val field = kt.getDeclaredField("extractorApis")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val registry = (field.get(null) as? List<Any?>).orEmpty()
+            val host = hostOf(url)
+            val family = familyLabel(host)
+            data class Scored(val api: Any, val score: Int)
+            val scored = mutableListOf<Scored>()
+            for (raw in registry) {
+                val api = raw ?: continue
+                val mainUrl = try {
+                    val g = api.javaClass.getMethod("getMainUrl")
+                    g.isAccessible = true
+                    (g.invoke(api) as? String)?.lowercase(Locale.ROOT) ?: ""
+                } catch (e: Throwable) {
+                    ""
+                }
+                if (mainUrl.isBlank()) continue
+                val score = when {
+                    url.lowercase(Locale.ROOT).contains(mainUrl) -> 0
+                    else -> {
+                        val mh = hostOf(mainUrl)
+                        when {
+                            mh.isEmpty() -> -1
+                            mh == host -> 1
+                            host.endsWith(mh) -> 2
+                            family.length > 2 && familyLabel(mh) == family -> 3
+                            else -> -1
+                        }
+                    }
+                }
+                if (score >= 0) scored.add(Scored(api, score))
+            }
+            scored.sortBy { it.score }
+            out["candidates"] = scored.map { it.api.javaClass.simpleName }
+            val t0 = System.currentTimeMillis()
+            outer@ for ((_, api) in scored) {
+                val impl = api.javaClass.simpleName
+                val mainUrl = try {
+                    val g = api.javaClass.getMethod("getMainUrl")
+                    g.isAccessible = true
+                    (g.invoke(api) as? String) ?: ""
+                } catch (e: Throwable) {
+                    ""
+                }
+                val getSafeUrl = try {
+                    api.javaClass.methods.firstOrNull {
+                        it.name == "getSafeUrl" && it.parameterTypes.size == 5
+                    }
+                } catch (e: Throwable) {
+                    null
+                } ?: continue
+                getSafeUrl.isAccessible = true
+                val referers = if (referer.isNullOrBlank()) arrayOf("", mainUrl) else arrayOf(referer, mainUrl)
+                for ((pass, ref) in referers.withIndex()) {
+                    if (System.currentTimeMillis() - t0 > EXTRACT_TIMEOUT_MS) break@outer
+                    val passTag = if (pass == 0) "referer-origine" else "referer-hebergeur"
+                    Log.i(TAG, "[extract-attempt] source=$host url=$url extractor=$impl pass=$passTag")
+                    tried++
+                    links.clear()
+                    var ok = false
+                    var reason: String
+                    try {
+                        val subCb: (Any?) -> Unit = { subs.add(it) }
+                        val linkCb: (Any?) -> Unit = { link ->
+                            links.add(link)
+                            logCapture(link)
+                        }
+                        runBlocking {
+                            withTimeoutOrNull(8_000L) {
+                                callBlocking(api, getSafeUrl, url, ref, subCb, linkCb)
+                            }
+                        }
+                        val sources = describeLinks(links)
+                        ok = sources.any { it["type"] == "hls" || it["type"] == "mp4" }
+                        reason = if (ok) "ok" else "aucun flux hls/mp4 émis"
+                    } catch (t: Throwable) {
+                        reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                    }
+                    attempts.add(
+                        linkedMapOf<String, Any?>(
+                            "extractor" to impl,
+                            "pass" to passTag,
+                            "result" to if (ok) "success" else "fail",
+                            "reason" to reason,
+                            "links" to links.size,
+                        ),
+                    )
+                    Log.i(TAG, "[extract-attempt] extractor=$impl result=${if (ok) "success" else "fail"} reason=$reason")
+                    if (ok) {
+                        out["ok"] = true
+                        out["extractor"] = impl
+                        out["attempts"] = attempts
+                        out["tried"] = tried
+                        return out
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "chaîne familiale en échec : ${t.message ?: t.toString()}")
+        }
+        out["ok"] = false
+        out["attempts"] = attempts
+        out["tried"] = tried
         return out
     }
 
