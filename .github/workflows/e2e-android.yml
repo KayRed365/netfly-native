@@ -177,11 +177,11 @@ jobs:
     name: "E2E APK : lancement + ToS + pas de crash (Appium)"
     needs: build
     runs-on: ubuntu-latest
-    # 3 tentatives de 25 min + boot émulateur + setup : le budget précédent
-    # (75 min) annulait le job AVANT la 3e tentative — la session Appium
-    # mourait « d'un timeout » sans jamais atteindre son verdict (QA 2026-12 :
-    # deux annulations d'affilée à ~46 et ~75 min).
-    timeout-minutes: 100
+    # 3 tentatives de 35 min + boot émulateur + setup : le boot des runners
+    # sans GPU atteint désormais ~20 min (QA 2026-12 : « fiche 1/10 OK —
+    # process vivant » à T-25 min, timeout avant la fin de la navigation).
+    # Les budgets 75 puis 100 min annulaient le job sans verdict.
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -210,7 +210,7 @@ jobs:
         # Une instabilité émulateur ne doit pas rouger le job : la reprise
         # ci-dessous rejoue sur un émulateur NEUF et fait foi.
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
@@ -230,7 +230,7 @@ jobs:
         if: steps.e2e1.outcome == 'failure'
         id: e2e2
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
@@ -249,7 +249,7 @@ jobs:
         if: steps.e2e1.outcome == 'failure' || steps.e2e2.outcome == 'failure'
         id: e2e3
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
