@@ -54,11 +54,21 @@ import org.json.JSONObject
  *    Toutes les actions (invoke/search/loadLinks/extract) renvoient une carte
  *    JSON `ok=false`, jamais une exception. En plus, une session qui échoue
  *    est retentée une fois après purge du cache (auto-réparation).
- * 3. ISOLATION + TIMEOUT DUR : chaque action s'exécute dans un thread dédié
- *    d'un pool (daemon) avec un `Future.get(timeout)`. Un plugin bloquant
- *    (réseau sans point de suspension) est abandonné au timeout : le thread
- *    perdu devient orphelin, l'app survit. Les liens déjà capturés restent
- *    exploitables (listes thread-safe).
+ * 4. CRASH 0.1.221 (QA Vikings : 3 crashs puis lecture réussie à la 4e
+ *    tentative) — CAUSE RACINE : la purge odex s'attaquait à un RÉPERTOIRE
+ *    PARTAGÉ (`cs3_opt`) pendant que le pool d'isolation (2-8 threads)
+ *    exécutait en parallèle un AUTRE chargement ou une AUTRE extraction.
+ *    Supprimer sous les pieds d'un `DexClassLoader` les artefacts qu'ART est
+ *    en train d'écrire (dex2oat) ou de lire (classe déjà chargée) produit un
+ *    SIGSEGV natif — invisible pour le try/catch, fatal au process. Les
+ *    correctifs appliqués :
+ *    - un répertoire odex PAR PLUGIN (`cs3_opt/<hash-du-chemin>/`) : la purge
+ *      ne touche jamais les artefacts d'une autre session ;
+ *    - un verrou de chargement GLOBAL : openSession/purge/purgeStale ne se
+ *      chevauchent plus jamais entre threads ;
+ *    - purgeStale ne supprime plus une session VIVANTE (dont le classloader
+ *      peut exécuter du code) : seules les sessions orphelines (fichier
+ *      .cs3 disparu) sont fermées.
  */
 object Cs3Host {
     private const val TAG = "Cs3Host"
@@ -68,6 +78,12 @@ object Cs3Host {
     class Session(val loader: DexClassLoader, val entryClass: String, val instance: Any)
 
     private val sessions = ConcurrentHashMap<String, Session>()
+
+    /**
+     * Verrou de chargement : sérialise openSession + purge odex. La purge ne
+     * doit JAMAIS concurrencer un autre chargement (SIGSEGV ART, crash 0.1.221).
+     */
+    private val loadLock = Any()
 
     // ------------------------------------------------------------------
     // Isolation : pool de threads daemon + Future avec timeout dur.
@@ -108,8 +124,24 @@ object Cs3Host {
     // Cache odex : purge systématique avant chaque nouveau chargement.
     // ------------------------------------------------------------------
 
-    private fun odexCacheDir(context: Context): File =
-        File(context.cacheDir, "cs3_opt").apply { mkdirs() }
+    /**
+     * Cache odex : un sous-répertoire PAR plugin (hash de la clé). `context`
+     * peut être null pour purger une session fermée (le dépôt racine a déjà
+     * été résolu au premier chargement). La clé inclut le mtime du .cs3 :
+     * un plugin re-téléchargé obtient un sous-répertoire neuf, l'ancien
+     * devient orphelin.
+     */
+    private var cacheRoot: File? = null
+    private fun odexCacheDir(context: Context?, key: String = ""): File {
+        val root = cacheRoot ?: context?.cacheDir?.let { File(it, "cs3_opt") }
+        ?: File(System.getProperty("java.io.tmpdir", "/tmp"), "netfly_cs3_opt")
+        if (context != null) cacheRoot = root
+        if (key.isBlank()) return root
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(root, digest.take(16))
+    }
 
     /**
      * Vide le cache odex (`dexTemp`) : les .dex optimisés d'une exécution
@@ -151,15 +183,18 @@ object Cs3Host {
     fun session(context: Context, cs3Path: String, className: String?): Session {
         val key = keyOf(cs3Path)
         sessions[key]?.let { return it }
-        return try {
-            openSession(context, cs3Path, className)
-        } catch (first: Throwable) {
-            Log.w(
-                TAG,
-                "chargement échoué (${first.javaClass.simpleName}: ${first.message}) — purge odex + nouvel essai"
-            )
-            try { sessions.remove(key) } catch (_: Throwable) {}
-            openSession(context, cs3Path, className)
+        synchronized(loadLock) {
+            sessions[key]?.let { return it }
+            return try {
+                openSession(context, cs3Path, className)
+            } catch (first: Throwable) {
+                Log.w(
+                    TAG,
+                    "chargement échoué (${first.javaClass.simpleName}: ${first.message}) — purge odex + nouvel essai"
+                )
+                try { sessions.remove(key) } catch (_: Throwable) {}
+                openSession(context, cs3Path, className)
+            }
         }
     }
 
@@ -170,9 +205,14 @@ object Cs3Host {
         if (entry.isNullOrBlank()) {
             throw IllegalArgumentException("manifest.json has no pluginClassName ($cs3Path)")
         }
-        val opt = odexCacheDir(context)
-        // CHANTIER CRASHES : purge du cache odex avant chaque chargement d'un
-        // .cs3 (donc aussi avant le second essai après échec).
+        // CHANTIER CRASHES 0.1.222 : un répertoire odex PAR PLUGIN. La purge
+        // précédente vidait `cs3_opt` ENTIer — y compris les artefacts du dex
+        // qu'un autre thread était en train d'optimiser (dex2oat) ou de lire.
+        // Chaque session possède désormais son propre sous-répertoire : la
+        // purge d'un plugin ne peut plus toucher celui d'un autre.
+        val opt = odexCacheDir(context, key).apply { mkdirs() }
+        // Purge de CE plugin uniquement (artefacts périmés d'une version
+        // antérieure), sous verrou — openSession n'est appelé que par session().
         purgeDexCache(opt)
         // Un .cs3 est un APK (zip contenant classes*.dex) : DexClassLoader lit direct.
         val loader = DexClassLoader(cs3Path, opt.absolutePath, null, context.classLoader)
@@ -188,10 +228,25 @@ object Cs3Host {
         return s
     }
 
+    /**
+     * Ferme les sessions orphelines : dont le fichier .cs3 n'existe plus (ou
+     * changé de mtime — clé différente). Une session VIVANTE n'est jamais
+     * fermée ici : son classloader peut exécuter du code sur un thread
+     * orphelin d'un appel précédent, supprimer son odex produirait un SIGSEGV
+     * différé (crash 0.1.221). Les odex des sessions fermées sont purgés ;
+     * ceux des sessions vivantes sont conservés.
+     */
     private fun purgeStale(keepKey: String) {
-        val prefix = keepKey.substringBeforeLast(':')
-        for (k in sessions.keys) {
-            if (k != keepKey && k.startsWith("$prefix:")) sessions.remove(k)
+        val keepFile = keepKey.substringBeforeLast(':')
+        val it = sessions.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key == keepKey) continue
+            val path = e.key.substringBeforeLast(':')
+            val stale = path != keepFile || !File(path).exists()
+            if (!stale) continue
+            it.remove()
+            try { purgeDexCache(odexCacheDir(null, e.key)) } catch (_: Throwable) {}
         }
     }
 
@@ -554,7 +609,7 @@ object Cs3Host {
         "dex2jvmAvailable" to false,
         "engine" to "dex",
         "sessionCount" to sessions.size,
-        "stability" to "purge odex avant chaque chargement + thread isolé + timeout dur",
+        "stability" to "odex par plugin + verrou de chargement global + thread isolé + timeout dur",
     )
 
     /**
