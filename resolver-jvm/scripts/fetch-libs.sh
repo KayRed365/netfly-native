@@ -64,7 +64,13 @@ dl "https://jitpack.io/com/github/teamnewpipe/NewPipeExtractor/v0.26.3/NewPipeEx
 # etc.) échouaient en NoClassDefFoundError — cause racine du « toutes les
 # chaînes ont échoué » côté prod pour ces familles. La 5.0.0-alpha.14 est la
 # version d'alignement de library-jvm master-5024ace292-1.
-dl "$MC/com/squareup/okhttp3/okhttp/5.0.0-alpha.14/okhttp-5.0.0-alpha.14.jar" okhttp.jar
+# JAMAIS de cache pour okhttp : un okhttp.jar périmé committé = jar reconstruit
+# contre 5-alpha mais exécuté avec la 4.12.0 = NoClassDefFoundError en prod.
+# Échec DUR si le téléchargement rate (pas de jar silencieusement faux).
+rm -f okhttp.jar
+curl -fL --silent --show-error --retry 4 --retry-delay 8 --connect-timeout 30 --max-time 600 \
+  -o okhttp.jar "$MC/com/squareup/okhttp3/okhttp/5.0.0-alpha.14/okhttp-5.0.0-alpha.14.jar" \
+  && echo "ok okhttp.jar 5.0.0-alpha.14 ($(wc -c < okhttp.jar | tr -d ' ') o)"
 dl "$MC/com/squareup/okio/okio-jvm/3.9.0/okio-jvm-3.9.0.jar" okio-jvm.jar
 dl "$MC/com/squareup/okio/okio/3.9.0/okio-3.9.0.jar" okio.jar
 dl "$MC/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar" gson.jar
