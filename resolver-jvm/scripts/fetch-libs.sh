@@ -58,7 +58,13 @@ dl "$MC/org/slf4j/slf4j-api/2.0.13/slf4j-api-2.0.13.jar" slf4j-api.jar
 dl "https://jitpack.io/com/github/Blatzar/NiceHttp/0.4.18/NiceHttp-0.4.18.jar" NiceHttp.jar
 dl "https://jitpack.io/com/github/teamnewpipe/NewPipeExtractor/v0.26.3/NewPipeExtractor-v0.26.3.jar" NewPipeExtractor.jar
 # Dépendances transitives de NiceHttp / NewPipeExtractor (okhttp coroutines + Rhino pour JS)
-dl "$MC/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar" okhttp.jar
+# QA Phase 5.2 (2026-12) : library-jvm est compilé contre okhttp 5-alpha — son
+# code référence okhttp3.internal._UtilCommonKt, absent de la 4.12.0. Avec la
+# 4.12.0, TOUS les extracteurs passant par les internals okhttp (Voe, Filemoon,
+# etc.) échouaient en NoClassDefFoundError — cause racine du « toutes les
+# chaînes ont échoué » côté prod pour ces familles. La 5.0.0-alpha.14 est la
+# version d'alignement de library-jvm master-5024ace292-1.
+dl "$MC/com/squareup/okhttp3/okhttp/5.0.0-alpha.14/okhttp-5.0.0-alpha.14.jar" okhttp.jar
 dl "$MC/com/squareup/okio/okio-jvm/3.9.0/okio-jvm-3.9.0.jar" okio-jvm.jar
 dl "$MC/com/squareup/okio/okio/3.9.0/okio-3.9.0.jar" okio.jar
 dl "$MC/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar" gson.jar
