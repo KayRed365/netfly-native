@@ -121,6 +121,41 @@ public final class ExtractorChain {
         return parts.length >= 2 ? parts[parts.length - 2] : host;
     }
 
+    /**
+     * Phase 5.2 (QA 2026-12) : des hébergeurs portent PLUSIEURS étiquettes de
+     * domaine selon leur miroir — dood.watch (dood) ↔ doodstream.com
+     * (doodstream), filemoon.sx (filemoon) ↔ moonplayer.com (moonplayer). Le
+     * matching par simple étiquette manquait ces paires : un embed sur
+     * dood.watch ne trouvait PAS l'extracteur déclaré sur doodstream.com.
+     * canonFamily ramène toutes les variantes à UNE clé de famille.
+     */
+    private static final Map<String, Set<String>> FAMILY_ALIASES = Map.of(
+            "dood", Set.of("doodstream", "dsvplay", "ds2play", "d0o0d"),
+            "filemoon", Set.of("moonplayer"),
+            "vidzy", Set.of("vidmoly"),
+            "ansembed", Set.of("kerapoxy"));
+
+    private static final Map<String, String> FAMILY_CANON;
+
+    static {
+        Map<String, String> m = new LinkedHashMap<>();
+        FAMILY_ALIASES.forEach((k, vs) -> {
+            m.put(k, k);
+            vs.forEach(v -> m.put(v, k));
+        });
+        FAMILY_CANON = Map.copyOf(m);
+    }
+
+    private static String canonFamily(String label) {
+        if (label == null || label.length() <= 2) return label == null ? "" : label;
+        String c = FAMILY_CANON.get(label);
+        return c != null ? c : label;
+    }
+
+    private static boolean familyMatches(String a, String b) {
+        return canonFamily(a).equals(canonFamily(b));
+    }
+
     private static String mainHostOf(ExtractorApi api) {
         try {
             return hostOf(api.getMainUrl());
@@ -166,7 +201,7 @@ public final class ExtractorChain {
                     if (mh.isEmpty()) continue;
                     if (mh.equals(host)) score = 1;
                     else if (host.endsWith(mh)) score = 2;
-                    else if (family.length() > 2 && familyLabel(mh).equals(family)) score = 3;
+                    else if (family.length() > 2 && familyMatches(familyLabel(mh), family)) score = 3;
                     else continue;
                 }
                 scored.add(Map.entry(score, api));
@@ -435,6 +470,260 @@ public final class ExtractorChain {
         }
     }
 
+    // -------------------------------------------------------------------
+    // MultiUp (Phase 5.1, QA 2026-12) : protecteur multi-liens. La page est
+    // derrière un défi anti-bot : un script « window.location.replace('…?jwt=…')
+    // » pose un cookie JWT puis recharge l'URL — sans suivre ce défi, la page
+    // reste une coquille sans hébergeur et la chaîne renvoie « tentatives:
+    // aucune ». On suit le défi (cookies de session), puis on POSTe
+    // /api/links?id=… qui renvoie la liste réelle des hébergeurs
+    // ({host, link}[]), chacun résolu par la chaîne classique.
+    // -------------------------------------------------------------------
+    private static final java.net.CookieManager MULTIUP_COOKIES = new java.net.CookieManager();
+    private static final Pattern LOCATION_REPLACE = Pattern.compile(
+            "window\\.location\\.replace\\(\"([^\"]+)\"\\)");
+    private static final Pattern META_REFRESH = Pattern.compile(
+            "<meta[^>]+http-equiv=\"?refresh\"?[^>]+url=([^\">]+)", Pattern.CASE_INSENSITIVE);
+
+    /** Ouvre une connexion avec cookies de session ; redirects NON suivis
+     *  (déroulage manuel dans fetchPageFollowingHops : les chaînes de défis
+     *  bouclent avec l'auto-follow — « Server redirected too many times »). */
+    private static java.net.HttpURLConnection openWithCookies(String url, String referer, long timeoutMs, boolean followRedirects) throws Exception {
+        var conn = (java.net.HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout((int) Math.max(timeoutMs, 20_000));
+        conn.setRequestProperty("User-Agent", BROWSER_UA);
+        conn.setRequestProperty("Accept", "text/html,application/json,*/*");
+        conn.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8");
+        if (referer != null && !referer.isBlank()) {
+            conn.setRequestProperty("Referer", referer);
+            try {
+                URL r = new URL(referer);
+                conn.setRequestProperty("Origin", r.getProtocol() + "://" + r.getHost());
+            } catch (Throwable ignored) {
+            }
+        }
+        StringBuilder cookies = new StringBuilder();
+        try {
+            for (var c : MULTIUP_COOKIES.getCookieStore().getCookies()) {
+                if (cookies.length() > 0) cookies.append("; ");
+                cookies.append(c.getName()).append('=').append(c.getValue());
+            }
+        } catch (Throwable ignored) {
+        }
+        if (cookies.length() > 0) conn.setRequestProperty("Cookie", cookies.toString());
+        conn.setInstanceFollowRedirects(followRedirects);
+        return conn;
+    }
+
+    private static void storeCookies(String url, java.net.HttpURLConnection conn) {
+        try {
+            List<String> setc = conn.getHeaderFields().get("Set-Cookie");
+            if (setc != null) {
+                for (String h : setc) {
+                    try {
+                        List<java.net.HttpCookie> parsed = java.net.HttpCookie.parse(h);
+                        if (!parsed.isEmpty()) MULTIUP_COOKIES.getCookieStore().add(new URL(url).toURI(), parsed.get(0));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readBody(java.net.HttpURLConnection conn) throws IOException {
+        try (var in = conn.getResponseCode() < 400 ? conn.getInputStream() : conn.getErrorStream()) {
+            return in == null ? "" : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    /** GET avec cookies + auto-follow (usage simple : API multiup, tests). */
+    private static String fetchWithCookies(String url, String referer, long timeoutMs) throws Exception {
+        var conn = openWithCookies(url, referer, timeoutMs, true);
+        int code = conn.getResponseCode();
+        storeCookies(url, conn);
+        if (code >= 400) throw new IOException("HTTP " + code);
+        return readBody(conn);
+    }
+
+    /** POST form-urlencodé avec cookies (POST /api/links de MultiUp). */
+    private static String postFormWithCookies(String url, String referer, String body, long timeoutMs) throws Exception {
+        var conn = (java.net.HttpURLConnection) new URL(url).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout((int) Math.max(timeoutMs, 20_000));
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        conn.setRequestProperty("User-Agent", BROWSER_UA);
+        conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+        conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+        if (referer != null && !referer.isBlank()) {
+            conn.setRequestProperty("Referer", referer);
+            try {
+                URL r = new URL(referer);
+                conn.setRequestProperty("Origin", r.getProtocol() + "://" + r.getHost());
+            } catch (Throwable ignored) {
+            }
+        }
+        StringBuilder cookies = new StringBuilder();
+        try {
+            for (var c : MULTIUP_COOKIES.getCookieStore().getCookies()) {
+                if (cookies.length() > 0) cookies.append("; ");
+                cookies.append(c.getName()).append('=').append(c.getValue());
+            }
+        } catch (Throwable ignored) {
+        }
+        if (cookies.length() > 0) conn.setRequestProperty("Cookie", cookies.toString());
+        conn.getOutputStream().write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        int code = conn.getResponseCode();
+        if (code >= 400) throw new IOException("HTTP " + code);
+        try (var in = conn.getInputStream()) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    private static final Pattern LOCATION_HREF = Pattern.compile(
+            "location\\.href\\s*=\\s*[\"']([^\"']+)[\"']");
+
+    /** Corps + URL finale après les sauts (302 auto + JS/meta), au plus 28 sauts. */
+    private static final class Page {
+        final String url;
+        final String body;
+        Page(String url, String body) { this.url = url; this.body = body; }
+        String url() { return url; }
+        String body() { return body; }
+    }
+
+    /**
+     * Phase 5.2 (QA 2026-12) : les proxys hébergeurs (trakx.lol/<famille>/…)
+     * enchaînent 303 -> domaine tournant -> « Redirecting… » avec
+     * window.location.href = <miroir suivant> -> page hébergeur réelle.
+     * On déroule TOUTE la chaîne (302 suivis par fetchPage, puis les sauts
+     * JS/meta ici) jusqu'à la page finale — au plus 28 sauts, budget global.
+     */
+    private static Page fetchPageFollowingHops(String url, String referer, long deadline) throws Exception {
+        String current = url;
+        Set<String> visited = new LinkedHashSet<>();
+        // Les proxys hébergeurs rebondissent sur une LONGUE chaîne de miroirs
+        // tournants (mesuré : ~15 sauts 302trakx.lol -> … -> page réelle) :
+        // chaque miroir est un domaine DIFFÉRENT (pas une boucle), d'où un
+        // budget de sauts élevé gardé par le deadline global.
+        for (int hop = 0; hop < 28; hop++) {
+            if (System.currentTimeMillis() > deadline) throw new IOException("budget déroulage épuisé");
+            if (!visited.add(current)) throw new IOException("boucle de redirection : " + current);
+            var conn = openWithCookies(current, referer, WALKER_MS, false);
+            int code = conn.getResponseCode();
+            storeCookies(current, conn);
+            if (code >= 300 && code < 400) {
+                String loc = conn.getHeaderField("Location");
+                if (loc == null || loc.isBlank()) throw new IOException("HTTP " + code + " sans Location");
+                String abs = absoluteUrl(current, loc);
+                if (visited.contains(abs)) throw new IOException("boucle de redirection : " + abs);
+                current = abs;
+                continue;
+            }
+            if (code >= 400) throw new IOException("HTTP " + code);
+            String body = readBody(conn);
+            String next = null;
+            Matcher jwt = LOCATION_REPLACE.matcher(body);
+            Matcher href = LOCATION_HREF.matcher(body);
+            Matcher meta = META_REFRESH.matcher(body);
+            if (jwt.find()) next = jwt.group(1);
+            else if (href.find()) next = href.group(1);
+            else if (meta.find()) next = meta.group(1).trim();
+            if (next == null) return new Page(current, body);
+            String abs = absoluteUrl(current, next);
+            if (visited.contains(abs)) return new Page(current, body);
+            current = abs;
+        }
+        throw new IOException("trop de sauts de redirection");
+    }
+
+    /**
+     * MultiUp : défi JWT -> /api/links -> chaque hébergeur réel résolu par la
+     * chaîne (2 passes de Referer). Premier flux direct gagnant, budgets
+     * globaux respectés (DEADLINE_MS).
+     */
+    private static AttemptOutcome multiupExtractor(String url, String referer, long t0, List<Map<String, Object>> attempts, Set<String> tried, Consumer<String> logger) {
+        try {
+            long deadline = t0 + DEADLINE_MS;
+            if (logger != null) logger.accept(String.format(
+                    "[extract-attempt] source=%s extractor=MultiUp pass=defi-jwt url=%s", hostOf(url), url));
+            Page mp = fetchPageFollowingHops(url, referer.isEmpty() ? null : referer, deadline);
+            String page = mp.body();
+            // id : dernier segment du chemin, sinon input hidden name=id.
+            String id = null;
+            try {
+                String path = new URL(url).getPath();
+                String[] segs = path.split("/");
+                for (int i = segs.length - 1; i >= 0; i--) {
+                    if (!segs[i].isBlank() && segs[i].matches("[a-zA-Z0-9]{6,64}")) {
+                        id = segs[i];
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (id == null) {
+                Matcher hid = Pattern.compile("name=\"id\"[^>]*value=\"([^\"]+)\"").matcher(page);
+                if (hid.find()) id = hid.group(1);
+            }
+            if (id == null) return new AttemptOutcome(false, "id multiup introuvable", List.of());
+
+            // 1. POST /api/links (JSON [{host, link}] ou {"links": […]})
+            Set<String> links = new LinkedHashSet<>();
+            try {
+                String apiBody = postFormWithCookies(absoluteUrl(url, "/api/links"), url, "id=" + java.net.URLEncoder.encode(id, java.nio.charset.StandardCharsets.UTF_8), WALKER_MS);
+                Matcher lm = Pattern.compile("\"link\"\\s*:\\s*\"([^\"]+)\"").matcher(apiBody);
+                while (lm.find()) links.add(lm.group(1).replace("\\/", "/"));
+            } catch (Exception apiErr) {
+                if (logger != null) logger.accept(String.format(
+                        "[extract-attempt] extractor=MultiUp pass=api-links result=fail reason=%s", reasonOf(apiErr)));
+            }
+            // 2. Repli : liens hébergeurs présents dans la page défiée.
+            if (links.isEmpty()) {
+                Matcher um = URL_IN_HTML.matcher(page);
+                while (um.find() && links.size() < 24) {
+                    String u = um.group(0).replaceAll("[\"'<>)]+$", "").replace("\\/", "/");
+                    if (!hostOf(u).isEmpty() && !hostOf(u).equals(hostOf(url)) && candidatesFor(u).size() > 0) links.add(u);
+                }
+            }
+            if (logger != null) logger.accept(String.format(
+                    "[extract-attempt] extractor=MultiUp result=links count=%d", links.size()));
+
+            for (String nested : links) {
+                if (System.currentTimeMillis() > deadline) break;
+                if (discoveredPlayable(nested)) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("url", nested);
+                    row.put("host", hostOf(nested));
+                    row.put("impl", "MultiUp");
+                    row.put("type", typeOf(nested));
+                    return new AttemptOutcome(true, "ok", new ArrayList<>(List.of(row)));
+                }
+                for (ExtractorApi api : candidatesFor(nested)) {
+                    if (System.currentTimeMillis() > deadline) break;
+                    String impl = api.getClass().getSimpleName();
+                    String key = "MULTIUP>" + impl + ">" + nested;
+                    if (tried.contains(key)) continue;
+                    tried.add(key);
+                    if (logger != null) logger.accept(String.format(
+                            "[extract-attempt] source=%s url=%s extractor=%s pass=multiup", hostOf(nested), nested, impl));
+                    AttemptOutcome res = attemptOne(api, nested, safeMainUrl(api));
+                    attempts.add(attemptRow(impl, "multiup", nested, res, 1));
+                    if (logger != null) logger.accept(res.ok()
+                            ? String.format("[extract-attempt] extractor=%s result=success m3u8=%s", impl, firstDirectUrl(res.direct()))
+                            : String.format("[extract-attempt] extractor=%s result=fail reason=%s", impl, res.reason()));
+                    if (res.ok()) return res;
+                }
+            }
+            return new AttemptOutcome(false, "aucun hébergeur multiup n'a donné de flux", List.of());
+        } catch (Exception e) {
+            return new AttemptOutcome(false, reasonOf(e), List.of());
+        }
+    }
+
     private static String absoluteUrl(String base, String path) {
         try {
             return new URL(new URL(base), path).toString();
@@ -464,13 +753,11 @@ public final class ExtractorChain {
         } catch (Throwable t) {
             return List.of();
         }
-        Set<String> familyHosts = new LinkedHashSet<>();
         Set<String> familyLabels = new LinkedHashSet<>();
         for (ExtractorApi api : reg) {
             String mh = mainHostOf(api);
             if (!mh.isEmpty()) {
-                familyHosts.add(mh);
-                String lbl = familyLabel(mh);
+                String lbl = canonFamily(familyLabel(mh));
                 if (lbl.length() > 2) familyLabels.add(lbl);
             }
         }
@@ -483,7 +770,7 @@ public final class ExtractorChain {
             if (h.isEmpty() || h.equals(hostOf(pageUrl))) continue;
             boolean familyMatch = false;
             for (String lbl : familyLabels) {
-                if (familyLabel(h).equals(lbl)) {
+                if (familyMatches(familyLabel(h), lbl)) {
                     familyMatch = true;
                     break;
                 }
@@ -513,9 +800,50 @@ public final class ExtractorChain {
         return out;
     }
 
-    // ---------------------------------------------------------------------
+    /**
+     * Phase 5.2 (QA 2026-12) : les miroirs Voe/Filemoon tournent sur des
+     * domaines SANS lien de nom avec le registre (johnbeyondnation.com,
+     * allisonargueworker.com, bysebuho.com…). Leur empreinte stable est le
+     * CHEMIN /e/<id> et la page finale (titre « VOE », scripts filemoon).
+     * Quand le matching domaine/famille échoue, on choisit les extracteurs par
+     * signature de page : classe du registre contenant voe/moon.
+     */
+    private static List<ExtractorApi> signatureCandidates(String url, String pageHtml) {
+        List<ExtractorApi> cands = new ArrayList<>(candidatesFor(url));
+        String sig = pageHtml == null ? "" : pageHtml.toLowerCase(Locale.ROOT);
+        String want = null;
+        if (sig.contains("filemoon") || sig.contains("moonplayer")) want = "moon";
+        else if (sig.contains(">voe<") || sig.contains("- voe") || sig.contains("voe |")
+                || sig.contains("is voe") || sig.contains("(cdn) & video cloud")) want = "voe";
+        if (want == null) {
+            String path = "";
+            try {
+                path = new URL(url).getPath().toLowerCase(Locale.ROOT);
+            } catch (MalformedURLException ignored) {
+            }
+            // page hébergeur complète sur chemin /e/<id> : essayer voe (les
+            // miroirs tournants hébergent le plus souvent Voe ou Filemoon).
+            if (path.matches("/e/[a-z0-9]{8,24}\\/?") && sig.length() > 4000) want = "voe";
+        }
+        if (want == null) return cands;
+        Set<String> have = new LinkedHashSet<>();
+        for (ExtractorApi api : cands) have.add(api.getClass().getSimpleName());
+        try {
+            // Les candidats du domaine restent EN PREMIER (ByseBuho peut servir
+            // bysebuho.com) ; les candidats par signature viennent ensuite.
+            for (ExtractorApi api : registry()) {
+                String cls = api.getClass().getSimpleName().toLowerCase(Locale.ROOT);
+                String mu = safeMainUrl(api).toLowerCase(Locale.ROOT);
+                if ((cls.contains(want) || mu.contains(want)) && !have.contains(api.getClass().getSimpleName())) cands.add(api);
+            }
+        } catch (Throwable ignored) {
+        }
+        return cands;
+    }
+
+    // -------------------------------------------------------------------
     // Chaîne complète
-    // ---------------------------------------------------------------------
+    // -------------------------------------------------------------------
 
     /**
      * Résolution exhaustive. Renvoie :
@@ -596,14 +924,47 @@ public final class ExtractorChain {
             }
         }
 
-        // 3. Page-walker : si rien n'a abouti, lire la page et extraire les
-        //    hébergeurs réels qu'elle référence (iframes, multi-up, packer).
+        // 2.5 MultiUp (Phase 5.1) : protecteur multi-liens — défi JWT puis
+        //     /api/links, chaque hébergeur réel est ensuite résolu par la
+        //     chaîne classique (avant le page-walker générique).
+        if (found.isEmpty() && System.currentTimeMillis() - t0 <= DEADLINE_MS
+                && sourceHost.contains("multiup")) {
+            AttemptOutcome res = multiupExtractor(url, referer, t0, attempts, tried, logger);
+            if (res.ok()) {
+                found = res.direct();
+                winningExtractor = "MultiUp";
+            }
+        }
+
+        // 3. Page-walker : si rien n'a abouti, dérouler la page (302 + sauts
+        //    JS) et chercher les hébergeurs réels (iframes, packer, signatures).
         if (found.isEmpty() && System.currentTimeMillis() - t0 <= DEADLINE_MS) {
             try {
-                String page = fetchPage(url, referer.isEmpty() ? null : referer, WALKER_MS);
-                List<String> discovered = discoverHosterUrls(url, page, 5);
+                Page walked = fetchPageFollowingHops(url, referer.isEmpty() ? null : referer, t0 + DEADLINE_MS);
+                String page = walked.body();
+                // 3.a La page finale est peut-être DÉJÀ une page hébergeur
+                //     (trakx -> miroir /e/<id> -> page VOE/Filemoon réelle).
+                for (ExtractorApi api : signatureCandidates(walked.url(), page)) {
+                    String impl = api.getClass().getSimpleName();
+                    String key = "WALKER>" + impl + ">" + walked.url();
+                    if (tried.contains(key)) continue;
+                    tried.add(key);
+                    if (logger != null) logger.accept(String.format(
+                            "[extract-attempt] source=%s url=%s extractor=%s pass=signature-page", hostOf(walked.url()), walked.url(), impl));
+                    AttemptOutcome res = attemptOne(api, walked.url(), safeMainUrl(api));
+                    attempts.add(attemptRow(impl, "signature-page", walked.url(), res, 1));
+                    if (logger != null) logger.accept(res.ok()
+                            ? String.format("[extract-attempt] extractor=%s result=success m3u8=%s", impl, firstDirectUrl(res.direct()))
+                            : String.format("[extract-attempt] extractor=%s result=fail reason=%s", impl, res.reason()));
+                    if (res.ok()) {
+                        found = res.direct();
+                        winningExtractor = impl + " (signature-page)";
+                        break;
+                    }
+                }
+                List<String> discovered = found.isEmpty() ? discoverHosterUrls(walked.url(), page, 5) : List.of();
                 if (logger != null) logger.accept(String.format(
-                        "[extract-attempt] source=%s page-walker découvre %d url(s) hébergeur", sourceHost, discovered.size()));
+                        "[extract-attempt] source=%s page-walker découvre %d url(s) hébergeur (finale %s)", sourceHost, discovered.size(), hostOf(walked.url())));
                 for (String nested : discovered) {
                     if (System.currentTimeMillis() - t0 > DEADLINE_MS) break;
                     if (discoveredPlayable(nested)) {
