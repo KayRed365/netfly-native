@@ -55,9 +55,16 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     // PHASE 8.2 (QA 2026-12) : décodeurs LOGICIELS pour les appareils dont le
-    // hardware ne couvre pas tout : AV1 (media3-exoplayer-av1) et audio AC3 /
-    // EAC3 / DTS / DTSHD (media3-exoplayer-ffmpeg). Sans ces artefacts, un MKV
-    // H.265+DTS lisible par mpv/EXE échouait silencieusement sur APK.
-    implementation("androidx.media3:media3-exoplayer-av1:$media3")
-    implementation("androidx.media3:media3-exoplayer-ffmpeg:$media3")
+    // hardware ne couvre tout : AV1 et audio AC3/EAC3/DTS/DTSHD.
+    // CORRECTIF CI (16/12, runs 49800746712 + 49800746841) : les artefacts
+    // `androidx.media3:media3-exoplayer-av1` et `media3-exoplayer-ffmpeg`
+    // N'EXISTENT PAS sur Google Maven (curl 404 sur le group-index, seuls
+    // dash/hls/ima/midi/rtsp/smoothstreaming/workmanager sont publiés).
+    // Les extensions officielles AV1/FFmpeg de Media3 ne sont JAMAIS publiées
+    // (licences ffmpeg) : elles doivent être compilées depuis
+    // androidx/media3 extensions/ffmpeg (NDK). Retirées pour rendre le build
+    // vert ; le décodage logiciel AV1/DTS reste en TECH_DEBT — sur APK,
+    // ExoPlayer passe par les décodeurs HARDWARE de l'appareil (H.264/H.265
+    // universels, AV1 sur les appareils récents), le fichier MKV sans codec
+    // hardware reste hors lecture sur APK (OK sur EXE via mpv).
 }
