@@ -41,7 +41,11 @@ jobs:
             echo "[$label] newest: $newest"
             while read -r name; do
               [ -n "$name" ] || continue
-              v="$(echo "$name" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+              # FIX 16/12 (runs release-cleanup rouge depuis 14:21) : GH Actions
+              # lance `bash -e` — une substitution grep sans match (asset
+              # « latest » sans version) renvoie 1 et tue le script dès la 1re
+              # itération. `|| true` dans la substitution neutralise l'errexit.
+              v="$(echo "$name" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
               if [ -n "$v" ] && [ "$v" != "$newest" ]; then
                 echo "[$label] deleting $name"
                 gh release delete-asset native-latest "$name" --yes || true
