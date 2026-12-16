@@ -69,10 +69,33 @@ jobs:
         shell: bash
         run: npm install --no-save --no-audit --no-fund webdriverio
 
+      # FIX 16/12 (run 49814117411) : tauri-driver télécharge le DERNIER
+      # msedgedriver (159) alors que le runtime WebView2 de l'image runner est
+      # plus ancien (158) → « session not created: This version of Microsoft
+      # Edge WebDriver only supports Microsoft Edge version 159 ». On épingla
+      # le driver sur la version EXACTE du runtime installé, et on le passe à
+      # tauri-driver via --native-driver (pas de téléchargement auto).
+      - name: Pin msedgedriver to the WebView2 runtime version
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $pv = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
+          if (-not $pv) { Write-Host "::warning::runtime WebView2 introuvable dans le registre — fallback 158.0.4370.61"; $pv = "158.0.4370.61" }
+          Write-Host "runtime WebView2 : $pv"
+          "MSEDGEDRIVER_VERSION=$pv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $zip = "$env:RUNNER_TEMP\edgedriver_win64.zip"
+          $dir = "$env:RUNNER_TEMP\edgedriver"
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$pv/edgedriver_win64.zip" -OutFile $zip -MaximumRedirection 5
+          if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+          Expand-Archive $zip -DestinationPath $dir -Force
+          if (-not (Test-Path "$dir\msedgedriver.exe")) { throw "msedgedriver.exe absent de l'archive" }
+          "MSEDGEDRIVER_EXE=$dir\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Start tauri-driver (4444)
         shell: bash
         run: |
-          tauri-driver > driver.log 2>&1 &
+          echo "msedgedriver épinglé : $MSEDGEDRIVER_VERSION"
+          tauri-driver --native-driver "$MSEDGEDRIVER_EXE" > driver.log 2>&1 &
           echo "tauri-driver started"
           for i in $(seq 1 45); do
             if curl -s -o /dev/null http://127.0.0.1:4444/status; then
