@@ -67,6 +67,18 @@ const run = async () => {
 
   try {
     // ---- Preuves minimales -------------------------------------------------
+    // 0. FIX 16/12 (run 49821044427, preuve capture 01-home.png) : la modale
+    //    OTA (« Nouvelle version Android disponible ») peut recouvrir l'écran
+    //    si la version du debug diffère de la release. On clique « Plus tard »
+    //    si le bouton existe — jamais « Mettre à jour » (l'APK de test ne
+    //    doit pas être remplacé pendant le test).
+    try {
+      const later = await browser.$('(//*[contains(@text,"Plus tard")])[1]');
+      await later.waitForExist({ timeout: 25_000 });
+      await later.click();
+      console.log('[e2e-android] modale OTA fermée (Plus tard)');
+    } catch { /* pas de modale OTA : comportement nominal */ }
+
     // 1-2. ToS : le texte prouve que le WebView a chargé la PWA Railway.
     const tos = await browser.$('(//*[contains(@text,"Bienvenue sur Netfly")])[1]');
     await tos.waitForExist({ timeout: 120_000 });

@@ -137,6 +137,20 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          # FIX 16/12 (run 49821044427, preuve capture 01-home.png) : le debug
+          # APK se déclare versionName 0.1.0 (tauri.conf.json) alors que la
+          # release courante est 0.1.247 — la modale OTA « Nouvelle version
+          # Android disponible » recouvre l'écran dès le lancement et masque
+          # le ToS que la spec attend. On aligne la version du debug sur celle
+          # du manifest R2 : un appareil à jour n'affiche PAS de mise à jour.
+          R2_MANIFEST="https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/latest-android.json"
+          RELV="$(curl -sf --max-time 20 "$R2_MANIFEST" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{console.log('')}})")"
+          if [ -n "$RELV" ]; then
+            echo "version release courante : $RELV — alignement du debug APK"
+            node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const j=JSON.parse(fs.readFileSync(p,'utf8'));j.version='$RELV';fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')"
+          else
+            echo "::warning::manifest R2 illisible — le debug garde 0.1.0, la modale OTA sera fermée par la spec (Plus tard)"
+          fi
           # Retry : Maven Central repond 429 (Too Many Requests) aux runners
           # GitHub ; kotlin-dsl 6.7.13 (Gradle 9.9.2) resout kotlin-stdlib
           # 2.4.21 au premier configure de buildSrc - 3 tentatives absorbent
