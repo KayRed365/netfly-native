@@ -52,14 +52,37 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.10.2" }
       - name: Build bridge
-        run: bash scripts/build_jvm_bridge.sh > bridge-build.log 2>&1 || (tail -n 80 bridge-build.log; exit 1)
+        shell: bash
+        run: |
+          # FIX 16/12 : le build gradle du pont subit les mêmes flakes Maven
+          # Central (jackson-databind, kotlin-stdlib) — 3 essais espacés.
+          for attempt in 1 2 3; do
+            if bash scripts/build_jvm_bridge.sh > bridge-build.log 2>&1; then
+              break
+            fi
+            tail -n 60 bridge-build.log || true
+            if [ "$attempt" = "3" ]; then exit 1; fi
+            sleep 30
+          done
       - name: End-to-end extraction
         id: e2e
         continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
-          bash scripts/loadlinks_e2e.sh Vikings 2>&1 | tee loadlinks.log
+          # FIX 16/12 (run 49887006207) : flake Maven Central —
+          # « Could not download jackson-databind-2.13.1.jar » (repo.maven.apache.org
+          # transient, même famille que les 429 documentés). 3 essais absorbent.
+          for attempt in 1 2 3; do
+            echo "--- loadlinks_e2e essai $attempt/3 ---"
+            if bash scripts/loadlinks_e2e.sh Vikings 2>&1 | tee loadlinks.log; then
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              exit 1
+            fi
+            sleep 30
+          done
       - name: Fail on bridge error (missing class / crash)
         shell: bash
         run: |
