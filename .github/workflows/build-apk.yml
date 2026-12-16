@@ -256,7 +256,11 @@ jobs:
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          node -e "const fs=require('fs');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev').replace(/\/+$/,'');const base=r2+'/android/';const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));"
+          # PHASE 9.1 (QA 2026-12) : le manifest embarque le SHA256 de chaque APK
+          # et de la variante principale — le client (et le QA) peuvent vérifier
+          # que le « latest » publié est EXACTEMENT la version annoncée.
+          node -e "const fs=require('fs');const crypto=require('crypto');const version=JSON.parse(fs.readFileSync('package.json','utf8')).version;const files=fs.readdirSync('out').filter(f=>f.endsWith('.apk')&&!f.includes('latest'));const apk=files.find(f=>f.includes('arm64'))||files[0];const r2=(process.env.R2_PUBLIC_URL||'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev').replace(/\/+$/,'');const base=r2+'/android/';const sha=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');const manifest={version,notes:'Netfly native '+version+' (Android)',pub_date:new Date().toISOString(),sha256:sha(apk),url:base+encodeURIComponent(apk),variants:files.map(f=>({abi:f.includes('arm32')?'armeabi-v7a':'arm64-v8a',url:base+encodeURIComponent(f),sha256:sha(f)}))};fs.writeFileSync('out/latest-android.json',JSON.stringify(manifest,null,2));"
+          echo "--- latest-android.json ---"; cat out/latest-android.json
       - name: Publish to GitHub Release (mirror)
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
