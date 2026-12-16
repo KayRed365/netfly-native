@@ -190,7 +190,20 @@ jobs:
           run_build() {
             local label="$1"; shift
             echo "--- $label ---" | tee -a "$LOG"
-            if npx -y @tauri-apps/cli@2.13.0 android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then MODE="$label"; return 0; fi
+            # FIX 16/12 (run 88d15eb) : flake Tauri connu — le bridge
+            # gradle(rustBuild*)<->CLI échoue parfois dès le lancement
+            # (« failed to read .tauri/cli-options-server.json ») sans aucune
+            # cause applicative. 2 essais espacés par stratégie absorbent la
+            # course d'initialisation ; les 3 stratégies restent en cascade.
+            for attempt in 1 2; do
+              if npx -y @tauri-apps/cli@2.13.0 android build --apk "$@" --ci 2>&1 | tee -a "$LOG"; then MODE="$label"; return 0; fi
+              if [ "$attempt" = "1" ] && grep -q "cli-options-server.json" "$LOG"; then
+                echo "--- $label : flake cli-options-server.json détecté — nouvel essai après 20 s ---" | tee -a "$LOG"
+                sleep 20
+              else
+                break
+              fi
+            done
             return 1
           }
           echo "=== STEP: tauri android build ===" >> "$LOG"
