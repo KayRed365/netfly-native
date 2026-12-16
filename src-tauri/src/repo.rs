@@ -193,7 +193,19 @@ fn plugin_matches(plugin: &PluginDescriptor, languages: &[String], types: &[Medi
 
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("NetflyNative/0.1")
+        // PHASE B (mission) : UA identifiable + Accept JSON explicite — certains
+        // miroirs raw refusent les clients sans UA ou renvoient du HTML ; les
+        // deux en-têtes rendent les échecs diagnostiqués par json_or_diagnose
+        // plutôt que « error decoding response body ».
+        .user_agent("Netfly/1.0 (Tauri)")
+        .default_headers({
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(
+                reqwest::header::ACCEPT,
+                reqwest::header::HeaderValue::from_static("application/json, */*"),
+            );
+            h
+        })
         .build()
         .map_err(|e| e.to_string())
 }
