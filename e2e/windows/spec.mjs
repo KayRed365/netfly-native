@@ -172,8 +172,29 @@ const run = async () => {
       fail(`erreur de synchronisation affichée : ${await textOf(syncError)}`);
     }
 
+    // 8. PHASE 6.1 — F11 plein écran : l'API fenêtre Tauri est exposée à la
+    //    PWA distante (capabilities) et la bascule fullscreen répond.
+    //    On appelle la même API que la touche F11 (setFullscreen + isFullscreen).
+    const fsState = await browser.execute(async () => {
+      const tauri = window.__TAURI__ || {};
+      const cur = tauri.window && tauri.window.getCurrentWindow && tauri.window.getCurrentWindow();
+      if (!cur || !cur.setFullscreen || !cur.isFullscreen) return { ok: false, reason: 'api-absente' };
+      const before = await cur.isFullscreen();
+      await cur.setFullscreen(!before);
+      const after = await cur.isFullscreen();
+      await cur.setFullscreen(before); // remise en état pour la suite
+      return { ok: true, before, after };
+    }).catch((e) => ({ ok: false, reason: String((e && e.message) || e).slice(0, 120) }));
+    if (!fsState || fsState.ok !== true) {
+      fail(`PHASE 6.1 : F11 plein écran indisponible dans l'EXE (${fsState && fsState.reason ? fsState.reason : 'réponse vide'})`);
+    }
+    if (fsState.before === fsState.after) {
+      fail(`PHASE 6.1 : setFullscreen sans effet (before=${fsState.before} after=${fsState.after})`);
+    }
+    console.log(`[e2e-windows] PHASE 6.1 OK : fullscreen ${fsState.before} -> ${fsState.after} (F11 opérationnel)`);
+
     assert.ok(installed > 0, 'au moins une source installée');
-    console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK');
+    console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK, F11 OK');
   } finally {
     await browser.deleteSession();
   }
