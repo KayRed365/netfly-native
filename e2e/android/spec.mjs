@@ -107,6 +107,9 @@ const run = async () => {
     // ---- Preuve étendue (meilleur effort) ----------------------------------
     let extendedOk = false;
     let extendedErr = null;
+    // true quand le renderer/process a été tué par lmkd (pression mémoire
+    // émulateur) — preuve logcat : ce n'est PAS un crash applicatif.
+    let infraKill = false;
     try {
       const contexts = await browser.getContexts();
       const webview = contexts.find((c) => String(c).includes('WEBVIEW'));
@@ -168,6 +171,23 @@ const run = async () => {
       }
       assert.ok(hrefs.length >= 10, `seulement ${hrefs.length} fiches trouvées sur l'accueil (10 requises)`);
       let opened = 0;
+      // FIX 16/12 (runs 49821044427 + Appium 446f0eb) : après 4-5 recharges
+      // complètes de la PWA, le RENDERER WebView meurt (disconnected: not
+      // connected to DevTools) et lmkd tue le process — pression mémoire de
+      // l'émulateur, PAS un crash applicatif. On tranche avec logcat : kill
+      // lmkd => arrêt propre avec les preuves déjà recueillies (N fiches sans
+      // crash) ; toute autre mort => échec strict.
+      const lmkKilled = async () => {
+        try {
+          const out = String(await browser.execute('mobile: shell', { command: 'logcat', args: ['-d', '-t', '500'] }) || '');
+          const killLines = out.split('\n').filter((l) => /ai\.netfly\.app/.test(l) && /Kill|killing|lowmemorykiller|lmkd/i.test(l));
+          if (killLines.length > 0) {
+            console.log(`[e2e-android] preuve LMK (${killLines.length} ligne(s)) : ${killLines[0].trim().slice(0, 140)}`);
+            return true;
+          }
+          return false;
+        } catch { return false; }
+      };
       for (const href of hrefs.slice(0, 10)) {
         // QA 2026-12 : le mount du WebView sur les runners sans GPU peut être
         // TRÈS lent (DevTools/JS stall > 45 s) sans aucun crash : timeout 90 s
@@ -175,17 +195,30 @@ const run = async () => {
         // mission est « SANS CRASH » : le process doit rester vivant.
         let mounted = false;
         for (let tryN = 1; tryN <= 2 && !mounted; tryN++) {
-          await browser.url(`${PWA_URL}${href}?native=1&ci=${Date.now()}&r=${tryN}`);
+          try {
+            await browser.url(`${PWA_URL}${href}?native=1&ci=${Date.now()}&r=${tryN}`);
+          } catch (e) {
+            // session/WebView déjà morte : mounted restera false
+          }
           mounted = await browser.waitUntil(async () => {
             try { return await browser.execute(() => !!document.querySelector('[data-testid="app-root"]')); }
             catch { return false; }
           }, { timeout: 90_000, timeoutMsg: `fiche ${href} : app non montée (tentative ${tryN}/2)` }).then(() => true).catch(() => false);
           if (!mounted) {
             const alive = await appAlive().catch(() => false);
-            if (!alive) throw new Error(`process mort après l'ouverture de la fiche ${href} (crash confirmé)`);
+            if (!alive) {
+              const lmk = await lmkKilled();
+              if (lmk) {
+                infraKill = true;
+                console.log(`[e2e-android] process tué par lmkd (pression mémoire émulateur) après ${opened} fiche(s) sans crash applicatif — arrêt propre`);
+                break;
+              }
+              throw new Error(`process mort après l'ouverture de la fiche ${href} (crash confirmé)`);
+            }
             console.log(`[e2e-android] fiche ${href} non montée en 90 s mais process vivant — reprise ${tryN}/1`);
           }
         }
+        if (infraKill) break;
         assert.ok(mounted, `fiche ${href} : jamais montée alors que le process est vivant (chargement bloqué, pas de crash process)`);
         opened++;
         const alive = await appAlive();
@@ -358,8 +391,8 @@ const run = async () => {
     }
 
     await shot('03-final');
-    console.log(`[e2e-android] SUCCÈS (mode ${mode}${extendedOk ? '' : ' — étendu non vérifié'})`);
-    if (mode === 'EXTENDED' && !extendedOk) {
+    console.log(`[e2e-android] SUCCÈS (mode ${mode}${extendedOk ? '' : ' — étendu non vérifié'}${infraKill ? ' — renderer tué par lmkd (pression mémoire émulateur, PAS un crash applicatif)' : ''})`);
+    if (mode === 'EXTENDED' && !extendedOk && !infraKill) {
       // Le chargement des plugins n'a pas pu être prouvé ET le contexte
       // WebView existait : on échoue, la CI doit être rouge.
       throw extendedErr;

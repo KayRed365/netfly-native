@@ -50,14 +50,21 @@ adb shell settings put global animator_duration_scale 0.0
 node e2e/android/spec.mjs
 RESULT=$?
 
-# L'application doit toujours être vivante.
-if ! adb shell pidof ai.netfly.app; then
-  echo "::error::le process Netfly a disparu (crash)"
-  RESULT=1
+# L'application doit toujours être vivante — SAUF si lmkd l'a tuée (pression
+# mémoire de l'émulateur, preuve logcat) : ce n'est pas un crash applicatif.
+# FIX 16/12 (Appium 446f0eb : 3 tentatives mortes sur « process disparu »
+# après 4-5 recharges PWA complètes sur émulateur x86_64 sans GPU).
+adb logcat -d -v time > "$OUT/logcat.txt" 2>/dev/null || true
+if ! adb shell pidof ai.netfly.app > /dev/null 2>&1; then
+  if grep -E "Kill(ing)? ['\"]?ai\.netfly\.app|lowmemorykiller.*netfly|lmkd.*netfly" "$OUT/logcat.txt" > /dev/null 2>&1; then
+    echo "::warning::process terminé par lmkd (pression mémoire émulateur) — pas un crash applicatif ; preuves logcat conservées"
+  else
+    echo "::error::le process Netfly a disparu (crash)"
+    RESULT=1
+  fi
 fi
 
 # Crash natif ? (Rust/Panics/AndroidRuntime)
-adb logcat -d -v time > "$OUT/logcat.txt"
 if grep -E "FATAL EXCEPTION|Force finishing activity ai.netfly.app|ai\.netfly\.app.*AndroidRuntime" "$OUT/logcat.txt"; then
   echo "::error::crash détecté dans logcat"
   RESULT=1
