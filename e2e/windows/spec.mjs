@@ -120,8 +120,29 @@ const run = async () => {
     await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
 
     // 4. Sélecteur de profil : notre unique profil, puis la navbar.
-    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
-    await profileCard.waitForDisplayed({ timeout: 60_000 });
+    // FIX 16/12 (run be50c02) : le listage des profils peut dépasser 60 s
+    // (Supabase lent au moment du run). On attend app-root, puis la carte ;
+    // si elle n'apparaît pas, UN rechargement (cache-bust) avant d'abandonner
+    // avec un extrait du texte réel de la page pour diagnostic.
+    let profileCard;
+    try {
+      await browser.waitUntil(
+        async () => (await browser.$('[data-testid="app-root"]', { strict: false })).isExisting(),
+        { timeout: 90_000, timeoutMsg: 'app-root jamais monté après la navigation' },
+      );
+      profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
+      await profileCard.waitForDisplayed({ timeout: 60_000 });
+    } catch (e) {
+      await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
+      profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
+      try {
+        await profileCard.waitForDisplayed({ timeout: 60_000 });
+        console.log('[e2e-windows] carte profil visible après rechargement');
+      } catch {
+        const body = await browser.execute(() => document.body.innerText.slice(0, 600));
+        fail(`carte du profil « ${account.profileName} » jamais affichée — texte réel : « ${String(body).replace(/\s+/g, ' ').slice(0, 400)} » (${e.message})`);
+      }
+    }
     await profileCard.click();
     // navbar : le lien « Accueil » — nœud feuille unique (les 7 <a> du nav
     // violeraient le strict mode d'un sélecteur CSS multi-match).
