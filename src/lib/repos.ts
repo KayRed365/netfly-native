@@ -12,12 +12,12 @@ export interface CsRepo {
 
 /** Community CloudStream repositories shipped with the app. */
 export const CLOUDSTREAM_REPOS: CsRepo[] = [
-  { id: "cuxplug", name: "CuxPlug", url: "https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json", note: "Anime + FR", defaultEnabled: true },
+  { id: "animex", name: "AnimeX", url: "https://raw.githubusercontent.com/HatsuneMikuUwU/AnimeX/master/repo.json", note: "Anime (remplace CuxPlug, dépôt supprimé en amont)", defaultEnabled: true },
   { id: "zzikozz", name: "frenchCS (zzikozz)", url: "https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json", note: "Contenu FR", defaultEnabled: true },
   { id: "megarepo", name: "MegaRepo", url: "https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json", note: "Le plus gros", defaultEnabled: false },
   { id: "phisher", name: "Phisher", url: "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json", note: "Anime + IPTV + Films", defaultEnabled: true },
   { id: "netmirror", name: "NetMirror", url: "https://raw.githubusercontent.com/Sushan64/NetMirror-Extension/builds/Netflix.json", note: "Miroirs OTT", defaultEnabled: true },
-  { id: "cncverse", name: "CNC Verse", url: "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json", note: "OTT + MovieBox", defaultEnabled: false },
+  { id: "cncverse", name: "CNC Verse", url: "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json", note: "OTT + MovieBox (branche builds)", defaultEnabled: false },
   { id: "csx", name: "CSX", url: "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CS.json", note: "CineTmdb + qualité", defaultEnabled: true }
 ];
 

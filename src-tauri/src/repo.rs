@@ -234,17 +234,45 @@ async fn get_with_retries(
     Err(format!("after {attempts} attempts: {last}"))
 }
 
+/// PHASE B : un statut non-2xx ou un corps non-JSON doit être diagnostiqué
+/// clairement — on log le statut HTTP et un extrait du corps brut au lieu de
+/// l'erreur générique « error decoding response body » (404 d'un dépôt
+/// supprimé/déplacé en amont, HTML renvoyé au lieu de JSON…).
+async fn json_or_diagnose<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    what: &str,
+    url: &str,
+) -> Result<T, String> {
+    let status = resp.status();
+    let body = resp.text().await.map_err(|e| format!("{what} {url} : corps illisible ({e})"))?
+        .trim().to_string();
+    if !status.is_success() {
+        let excerpt: String = body.chars().take(160).collect();
+        let hint = if status.as_u16() == 404 {
+            " — dépôt supprimé ou déplacé en amont, mettez à jour l'URL"
+        } else {
+            ""
+        };
+        return Err(format!("{what} {url} : HTTP {status}{hint} — corps : {excerpt}"));
+    }
+    serde_json::from_str(&body).map_err(|e| {
+        let excerpt: String = body.chars().take(160).collect();
+        format!("{what} {url} : JSON invalide ({e}) — corps brut : {excerpt}")
+    })
+}
+
 async fn resolve_repo(
     client: &reqwest::Client,
     repo_url: &str,
     languages: &[String],
     types: &[MediaKind],
 ) -> Result<Vec<PluginDescriptor>, String> {
-    let manifest: RepoManifest = get_with_retries(client, repo_url, 3)
-        .await?
-        .json()
-        .await
-        .map_err(|e| format!("error parsing repo.json at {repo_url}: {e}"))?;
+    let manifest: RepoManifest = json_or_diagnose(
+        get_with_retries(client, repo_url, 3).await?,
+        "repo.json",
+        repo_url,
+    )
+    .await?;
 
     if manifest.plugin_lists.is_empty() {
         return Err(format!("{repo_url} has no pluginLists entries"));
@@ -253,10 +281,10 @@ async fn resolve_repo(
     let mut out = Vec::new();
     for list_url in manifest.plugin_lists {
         let plugins: Vec<PluginDescriptor> = match get_with_retries(client, &list_url, 3).await {
-            Ok(resp) => match resp.json().await {
+            Ok(resp) => match json_or_diagnose(resp, "plugins.json", &list_url).await {
                 Ok(parsed) => parsed,
                 Err(e) => {
-                    log::warn!("liste {list_url} ignorée : erreur de parsing {e}");
+                    log::warn!("liste {list_url} ignorée : {e}");
                     continue;
                 }
             },
