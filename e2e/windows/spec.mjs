@@ -131,7 +131,30 @@ const run = async () => {
 
     // 5. Page Extensions + synchronisation.
     await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
-    const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
+
+    // FIX 16/12 (run 49816801659) : après une navigation complète, le
+    // sélecteur de profil peut réapparaître (l'actif est restauré de façon
+    // asynchrone) et le GuestGate attend l'auth Supabase. On attend que
+    // l'app soit montée, on re-choisit le profil SI le picker s'est reposé,
+    // PUIS on attend le bouton — et en cas d'échec on jette un extrait du
+    // texte réel de la page pour diagnostic (app.log reste l'artefact clé).
+    await browser.waitUntil(
+      async () => (await browser.$('[data-testid="app-root"]', { strict: false })).isExisting(),
+      { timeout: 90_000, timeoutMsg: '/extensions : app-root jamais monté' },
+    );
+    await browser.pause(1_500);
+    const profileAgain = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
+    if (await profileAgain.isDisplayed().catch(() => false)) {
+      await profileAgain.click();
+      console.log('[e2e-windows] profil re-choisi après navigation');
+    }
+    let syncBtn;
+    try {
+      syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
+    } catch (e) {
+      const body = await browser.execute(() => document.body.innerText.slice(0, 600));
+      fail(`bouton Resynchroniser introuvable sur /extensions — texte réel de la page : « ${String(body).replace(/\s+/g, ' ').slice(0, 400)} » (${e.message})`);
+    }
     await syncBtn.waitForEnabled({ timeout: 60_000 });
 
     // La réconciliation automatique peut tourner : on attend la fin du
