@@ -54,4 +54,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    // PHASE 8.2 (QA 2026-12) : décodeurs LOGICIELS pour les appareils dont le
+    // hardware ne couvre pas tout : AV1 (media3-exoplayer-av1) et audio AC3 /
+    // EAC3 / DTS / DTSHD (media3-exoplayer-ffmpeg). Sans ces artefacts, un MKV
+    // H.265+DTS lisible par mpv/EXE échouait silencieusement sur APK.
+    implementation("androidx.media3:media3-exoplayer-av1:$media3")
+    implementation("androidx.media3:media3-exoplayer-ffmpeg:$media3")
 }

@@ -193,6 +193,23 @@ const run = async () => {
     }
     console.log(`[e2e-windows] PHASE 6.1 OK : fullscreen ${fsState.before} -> ${fsState.after} (F11 opérationnel)`);
 
+    // 9. PHASE 4.2 — PiP natif : la fenêtre peut passer en vignette compacte
+    //    always-on-top (setAlwaysOnTop + setSize) puis revenir à son format.
+    const pipState = await browser.execute(async () => {
+      const tauri = window.__TAURI__ || {};
+      const cur = tauri.window && tauri.window.getCurrentWindow && tauri.window.getCurrentWindow();
+      if (!cur || !cur.setAlwaysOnTop || !cur.setSize) return { ok: false, reason: 'api-absente' };
+      await cur.setAlwaysOnTop(true);
+      await cur.setSize({ type: 'Logical', width: 480, height: 270 });
+      await cur.setAlwaysOnTop(false);
+      await cur.setSize({ type: 'Logical', width: 1280, height: 800 });
+      return { ok: true };
+    }).catch((e) => ({ ok: false, reason: String((e && e.message) || e).slice(0, 120) }));
+    if (!pipState || pipState.ok !== true) {
+      fail(`PHASE 4.2 : PiP natif indisponible dans l'EXE (${pipState && pipState.reason ? pipState.reason : 'réponse vide'})`);
+    }
+    console.log('[e2e-windows] PHASE 4.2 OK : fenêtre PiP 480x270 always-on-top aller-retour');
+
     assert.ok(installed > 0, 'au moins une source installée');
     console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK, F11 OK');
   } finally {

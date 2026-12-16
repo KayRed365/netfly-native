@@ -45,6 +45,10 @@
     "allow-probe-audio-tracks",
     "netflyplayer:default",
     "core:window:allow-set-fullscreen",
-    "core:window:allow-is-fullscreen"
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-size",
+    "core:window:allow-center",
+    "core:window:allow-inner-size"
   ]
 }

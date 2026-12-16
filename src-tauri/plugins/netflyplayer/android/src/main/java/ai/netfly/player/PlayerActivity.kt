@@ -123,9 +123,41 @@ class PlayerActivity : AppCompatActivity() {
         player = p
     }
 
+    /**
+     * PHASE 4.2 (QA 2026-12) — Picture-in-Picture natif (Android 8+).
+     *
+     * Le manifeste déclare `android:supportsPictureInPicture="true"` : quand
+     * l'utilisateur quitte l'activité (Accueil, autre app), la lecture continue
+     * dans une fenêtre flottante — comportement YouTube/VLC. Les contrôles
+     * système PiP gèrent lecture/pause ; à l'ouverture plein écran, la vidéo
+     * reprend l'écran entier sans interruption.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (player == null) return
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val params = android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(android.util.Rational(16, 9))
+                .build()
+            try {
+                enterPictureInPictureMode(params)
+            } catch (_: IllegalStateException) {
+                // PiP indisponible sur cet appareil : le flux reste en lecture
+                // normale en arrière-plan jusqu'au onStop qui met en pause.
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // Les contrôles de PlayerView gênent dans la fenêtre réduite.
+        view?.useController = !isInPictureInPictureMode
+    }
+
     override fun onStop() {
         super.onStop()
-        player?.pause()
+        // En PiP, onStop() arrive aussi : ne pas mettre en pause pendant le PiP.
+        if (!isInPictureInPictureMode) player?.pause()
     }
 
     override fun onDestroy() {
