@@ -213,7 +213,9 @@ fn http_client() -> Result<reqwest::Client, String> {
 /// Resolves a repo.json to the flat, filtered list of plugin descriptors.
 /// GET avec retries : les runners CI essuient des 429 de
 /// raw.githubusercontent.com (IP partagées) ; on retente avec backoff court.
-/// Les 429/5xx et les erreurs réseau sont retentés ; les 4xx définitifs non.
+/// Les 429/5xx et les erreurs réseau sont retentés ; les 4xx définitifs non —
+/// CHANTIER 2 : ils échouent immédiatement avec le statut explicite (le corps
+/// n'est plus jamais envoyé au parseur JSON).
 async fn get_with_retries(
     client: &reqwest::Client,
     url: &str,
@@ -234,6 +236,14 @@ async fn get_with_retries(
                 if status.as_u16() == 429 || status.is_server_error() {
                     last = format!("{url}: HTTP {status}");
                     continue;
+                }
+                if status.is_client_error() {
+                    // CHANTIER 2 : un 4xx définitif (404 dépôt supprimé/déplacé
+                    // en amont, 403 rate limit) n'est pas retenté — json_or_
+                    // diagnose rend l'erreur explicite côté utilisateur.
+                    return Err(format!(
+                        "{url}: HTTP {status} (fichier absent ou inaccessible)"
+                    ));
                 }
                 return Ok(resp);
             }

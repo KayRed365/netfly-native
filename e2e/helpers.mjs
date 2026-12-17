@@ -150,3 +150,24 @@ export async function createE2EAccount() {
     profileId: profile.profile.id,
   };
 }
+
+/**
+ * CHANTIER 2 (recadrage 17/12) : simule le PROFIL PERIMÉ de l'utilisateur —
+ * des dépôts intégrés dont l'URL amont est morte (CuxPlug supprimé, CNC.json
+ * déplacé de main/ vers builds/), comme ils étaient enregistrés en base avant
+ * le déménagement. La PWA doit les MIGRER au chargement (migration
+ * loadProfileRepos) : l'écran Extensions ne doit plus afficher ces URLs, et
+ * la synchronisation doit réussir.
+ */
+export async function seedStaleProfileRepos(account, repos) {
+  for (const r of repos) {
+    const d = await rpc(account.config, 'profile_repos_set', {
+      p_token: account.token,
+      p_profile_id: account.profileId,
+      p_repo_url: r.url,
+      p_repo_name: r.name,
+      p_enabled: r.enabled !== false,
+    });
+    if (d?.ok !== true) throw new Error(`profile_repos_set(${r.url}) inattendu : ${JSON.stringify(d).slice(0, 300)}`);
+  }
+}

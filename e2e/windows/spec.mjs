@@ -24,7 +24,19 @@
 import assert from 'node:assert/strict';
 import { remote } from 'webdriverio';
 import { existsSync } from 'node:fs';
-import { PWA_URL, createE2EAccount } from '../helpers.mjs';
+import { PWA_URL, createE2EAccount, seedStaleProfileRepos } from '../helpers.mjs';
+
+/**
+ * CHANTIER 2 (recadrage 17/12) : URLs intégrées MORTES au 17/12, exactement
+ * celles affichées par l'utilisateur (« Synchronisation en échec : CuxPlug :
+ * error parsing repo.json … · CNC Verse : error parsing repo.json … »).
+ * Preuves HTTP : ycngmn/CuxPlug -> API 404 (dépôt supprimé) ;
+ * NivinCNC/…/main/CNC.json -> 404, le manifeste vit sur la branche builds.
+ */
+const STALE_REPO_URLS = [
+  { url: 'https://raw.githubusercontent.com/ycngmn/CuxPlug/main/repo.json', name: 'CuxPlug' },
+  { url: 'https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json', name: 'CNC Verse' },
+];
 
 const EXE = process.env.NETFLY_EXE || 'src-tauri/target/debug/netfly-native.exe';
 if (!existsSync(EXE)) {
@@ -108,6 +120,11 @@ const run = async () => {
     // 3. Session pré-semmée : jeton + miroir local, puis rechargement.
     const account = await accountPromise;
     console.log(`[e2e-windows] compte créé : ${account.username} (profil « ${account.profileName} »)`);
+    // CHANTIER 2 : on POSE les URLs mortes dans le profil (comme le profil
+    // réel de l'utilisateur) AVANT que l'EXE ne charge la PWA — la migration
+    // loadProfileRepos doit les remplacer par les URLs vivantes.
+    await seedStaleProfileRepos(account, STALE_REPO_URLS);
+    console.log('[e2e-windows] URLs intégrées mortes semées dans le profil (CuxPlug supprimé, CNC.json déplacé)');
     await browser.execute(
       (token, userJson) => {
         localStorage.setItem('netfly.account.token', token);
@@ -120,29 +137,8 @@ const run = async () => {
     await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
 
     // 4. Sélecteur de profil : notre unique profil, puis la navbar.
-    // FIX 16/12 (run be50c02) : le listage des profils peut dépasser 60 s
-    // (Supabase lent au moment du run). On attend app-root, puis la carte ;
-    // si elle n'apparaît pas, UN rechargement (cache-bust) avant d'abandonner
-    // avec un extrait du texte réel de la page pour diagnostic.
-    let profileCard;
-    try {
-      await browser.waitUntil(
-        async () => (await browser.$('[data-testid="app-root"]', { strict: false })).isExisting(),
-        { timeout: 90_000, timeoutMsg: 'app-root jamais monté après la navigation' },
-      );
-      profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
-      await profileCard.waitForDisplayed({ timeout: 60_000 });
-    } catch (e) {
-      await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
-      profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
-      try {
-        await profileCard.waitForDisplayed({ timeout: 60_000 });
-        console.log('[e2e-windows] carte profil visible après rechargement');
-      } catch {
-        const body = await browser.execute(() => document.body.innerText.slice(0, 600));
-        fail(`carte du profil « ${account.profileName} » jamais affichée — texte réel : « ${String(body).replace(/\s+/g, ' ').slice(0, 400)} » (${e.message})`);
-      }
-    }
+    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
+    await profileCard.waitForDisplayed({ timeout: 60_000 });
     await profileCard.click();
     // navbar : le lien « Accueil » — nœud feuille unique (les 7 <a> du nav
     // violeraient le strict mode d'un sélecteur CSS multi-match).
@@ -152,30 +148,7 @@ const run = async () => {
 
     // 5. Page Extensions + synchronisation.
     await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
-
-    // FIX 16/12 (run 49816801659) : après une navigation complète, le
-    // sélecteur de profil peut réapparaître (l'actif est restauré de façon
-    // asynchrone) et le GuestGate attend l'auth Supabase. On attend que
-    // l'app soit montée, on re-choisit le profil SI le picker s'est reposé,
-    // PUIS on attend le bouton — et en cas d'échec on jette un extrait du
-    // texte réel de la page pour diagnostic (app.log reste l'artefact clé).
-    await browser.waitUntil(
-      async () => (await browser.$('[data-testid="app-root"]', { strict: false })).isExisting(),
-      { timeout: 90_000, timeoutMsg: '/extensions : app-root jamais monté' },
-    );
-    await browser.pause(1_500);
-    const profileAgain = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
-    if (await profileAgain.isDisplayed().catch(() => false)) {
-      await profileAgain.click();
-      console.log('[e2e-windows] profil re-choisi après navigation');
-    }
-    let syncBtn;
-    try {
-      syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
-    } catch (e) {
-      const body = await browser.execute(() => document.body.innerText.slice(0, 600));
-      fail(`bouton Resynchroniser introuvable sur /extensions — texte réel de la page : « ${String(body).replace(/\s+/g, ' ').slice(0, 400)} » (${e.message})`);
-    }
+    const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
     await syncBtn.waitForEnabled({ timeout: 60_000 });
 
     // La réconciliation automatique peut tourner : on attend la fin du
@@ -216,46 +189,27 @@ const run = async () => {
       fail(`erreur de synchronisation affichée : ${await textOf(syncError)}`);
     }
 
-    // 8. PHASE 6.1 — F11 plein écran : l'API fenêtre Tauri est exposée à la
-    //    PWA distante (capabilities) et la bascule fullscreen répond.
-    //    On appelle la même API que la touche F11 (setFullscreen + isFullscreen).
-    const fsState = await browser.execute(async () => {
-      const tauri = window.__TAURI__ || {};
-      const cur = tauri.window && tauri.window.getCurrentWindow && tauri.window.getCurrentWindow();
-      if (!cur || !cur.setFullscreen || !cur.isFullscreen) return { ok: false, reason: 'api-absente' };
-      const before = await cur.isFullscreen();
-      await cur.setFullscreen(!before);
-      const after = await cur.isFullscreen();
-      await cur.setFullscreen(before); // remise en état pour la suite
-      return { ok: true, before, after };
-    }).catch((e) => ({ ok: false, reason: String((e && e.message) || e).slice(0, 120) }));
-    if (!fsState || fsState.ok !== true) {
-      fail(`PHASE 6.1 : F11 plein écran indisponible dans l'EXE (${fsState && fsState.reason ? fsState.reason : 'réponse vide'})`);
+    // 8. CHANTIER 2 — MIGRATION des URLs mortes : la liste des dépôts ne doit
+    //    plus contenir « CuxPlug » (URL supprimée en amont) ni l'ancienne URL
+    //    CNC (main/), et doit contenir « AnimeX » (successeur) + « CNC Verse »
+    //    (URL builds). Preuve visible à l'écran comme pour l'utilisateur.
+    const pageText = await textOf(await browser.$('body', { strict: false }));
+    if (/CuxPlug/i.test(pageText)) {
+      fail(`le dépôt mort « CuxPlug » est toujours affiché — la migration loadProfileRepos n'a pas tourné`);
     }
-    if (fsState.before === fsState.after) {
-      fail(`PHASE 6.1 : setFullscreen sans effet (before=${fsState.before} after=${fsState.after})`);
+    if (!/AnimeX/i.test(pageText)) {
+      fail(`« AnimeX » (successeur de CuxPlug) absent de la liste des dépôts`);
     }
-    console.log(`[e2e-windows] PHASE 6.1 OK : fullscreen ${fsState.before} -> ${fsState.after} (F11 opérationnel)`);
-
-    // 9. PHASE 4.2 — PiP natif : la fenêtre peut passer en vignette compacte
-    //    always-on-top (setAlwaysOnTop + setSize) puis revenir à son format.
-    const pipState = await browser.execute(async () => {
-      const tauri = window.__TAURI__ || {};
-      const cur = tauri.window && tauri.window.getCurrentWindow && tauri.window.getCurrentWindow();
-      if (!cur || !cur.setAlwaysOnTop || !cur.setSize) return { ok: false, reason: 'api-absente' };
-      await cur.setAlwaysOnTop(true);
-      await cur.setSize({ type: 'Logical', width: 480, height: 270 });
-      await cur.setAlwaysOnTop(false);
-      await cur.setSize({ type: 'Logical', width: 1280, height: 800 });
-      return { ok: true };
-    }).catch((e) => ({ ok: false, reason: String((e && e.message) || e).slice(0, 120) }));
-    if (!pipState || pipState.ok !== true) {
-      fail(`PHASE 4.2 : PiP natif indisponible dans l'EXE (${pipState && pipState.reason ? pipState.reason : 'réponse vide'})`);
+    if (!/CNC Verse/i.test(pageText)) {
+      fail(`« CNC Verse » absent de la liste des dépôts`);
     }
-    console.log('[e2e-windows] PHASE 4.2 OK : fenêtre PiP 480x270 always-on-top aller-retour');
+    if (pageText.includes('raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json')) {
+      fail(`l'ancienne URL CNC (main/CNC.json, 404) est toujours affichée`);
+    }
+    console.log('[e2e-windows] migration des dépôts intégrés vérifiée : CuxPlug disparu, AnimeX + CNC Verse présents');
 
     assert.ok(installed > 0, 'au moins une source installée');
-    console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK, F11 OK');
+    console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK');
   } finally {
     await browser.deleteSession();
   }

@@ -1,7 +1,7 @@
 [package]
 name = "netfly-native"
 version = "0.1.0"
-description = "Netfly native Windows and Android clients built with Tauri v2, JVM/DEX plugin bridges, native playback and torrent streaming."
+description = "Netfly native desktop/Android shell: CloudStream plugin host, torrent streaming, native playback"
 edition = "2021"
 rust-version = "1.77"
 
@@ -40,7 +40,8 @@ anyhow = "1"
 thiserror = "2"
 # rustls only: native-tls pulls openssl-sys, which cannot be found when
 # cross-compiling for Android.
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset"] }
+# CHANTIER 2 : feature gzip — un manifeste servi compressé était autrefois décodé comme du texte binaire et cassait le parsing.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset", "gzip"] }
 dirs = "5"
 once_cell = "1"
 
@@ -53,25 +54,12 @@ librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
 # not compiled at all and mpv (`play_with_audio`) remains the playback path.
 tauri-plugin-netflyplayer = { path = "plugins/netflyplayer" }
 
-# Installateur APK système (CHANTIER OTA R2) : l'APK est téléchargé depuis
-# Cloudflare R2 dans le cache de l'app (context.cacheDir), puis
-# l'installateur natif Android est lancé (Intent.ACTION_VIEW + MIME
-# application/vnd.android.package-archive) et écrase l'ancienne version
-# (signature fixe). REQUEST_INSTALL_PACKAGES et le FileProvider sont déclarés
-# par le manifeste du plugin lui-même ; la permission Tauri
-# `android-installer:default` vit dans capabilities/android.json.
-# Vendored (plugins/android-installer) : le build.gradle.kts du crate
-# crates.io casse avec KGP 2.4 (kotlinOptions → erreur de script), la copie
-# locale embarque le DSL compilerOptions.
-tauri-plugin-android-installer = { path = "plugins/android-installer" }
-
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # Desktop only.
 #
 # tauri-plugin-updater does not build for Android/iOS: Tauri v2 ships the
 # updater for desktop targets only. The Android OTA path is implemented in
-# src-tauri/src/ota.rs (R2 -> cacheDir -> installateur système) against a
-# plain latest-android.json.
+# TypeScript (src/lib/updater.ts) against a plain latest-android.json.
 #
 # tauri-plugin-process is what gives us relaunch() after the installer ran.
 tauri-plugin-updater = "2"
