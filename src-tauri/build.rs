@@ -35,9 +35,23 @@ fn main() {
         ])
         .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands);
 
+    // Plugin android-installer (OTA APK, capabilities/android.json) : même
+    // mécanisme que netflyplayer — les fichiers générés par le build.rs du
+    // plugin ne sont pas découverts automatiquement par tauri-build côté app,
+    // donc sans InlinedPlugin le build échouait avec
+    // "Permission android-installer:default not found".
+    let android_installer = tauri_build::InlinedPlugin::new()
+        .commands(&[
+            "install",
+            "can_install",
+            "request_install_permission",
+        ])
+        .default_permission(tauri_build::DefaultPermissionRule::AllowAllCommands);
+
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .plugin("netflyplayer", netflyplayer)
+            .plugin("android-installer", android_installer)
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 // noyau
                 "native_platform",
