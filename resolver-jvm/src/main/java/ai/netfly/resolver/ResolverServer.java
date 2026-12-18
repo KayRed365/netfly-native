@@ -11,6 +11,7 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -70,6 +71,14 @@ public final class ResolverServer {
             send(ex, 200, GsonHolder.json(o));
             return;
         }
+        if (path.startsWith("/plugin/")) {
+            if (!KEY.isEmpty() && !authorized(ex)) {
+                send(ex, 401, "{\"ok\":false,\"error\":\"clé requise\"}");
+                return;
+            }
+            routePlugin(ex, path);
+            return;
+        }
         if (!path.equals("/extract")) {
             send(ex, 404, "{\"ok\":false,\"error\":\"not_found\"}");
             return;
@@ -101,6 +110,86 @@ public final class ResolverServer {
         }
     }
 
+    /** MISSION CHANTIER 12 : exécution serveur des plugins .cs3 (search/load/links). */
+    private static void routePlugin(HttpExchange ex, String path) throws IOException {
+        boolean isPost = ex.getRequestMethod().equals("POST");
+        byte[] rawBody = isPost ? ex.getRequestBody().readAllBytes() : new byte[0];
+        Map<String, String> params = queryParams(ex);
+        JsonObject body = null;
+        if (rawBody.length > 0) {
+            String raw = new String(rawBody, StandardCharsets.UTF_8).trim();
+            if (raw.startsWith("{")) {
+                try {
+                    body = JsonParser.parseString(raw).getAsJsonObject();
+                    for (String key : List.of("plugin", "data", "url", "query", "title", "class", "method")) {
+                        if (body.has(key) && !body.get(key).isJsonNull()) {
+                            String v = body.get(key).getAsString();
+                            if (!v.isBlank()) params.putIfAbsent(key, v);
+                        }
+                    }
+                } catch (Exception ignored) { /* corps non JSON : query params seuls */ }
+            } else {
+                parseInto(raw, params);
+            }
+        }
+        String plugin = params.getOrDefault("plugin", "");
+        String data = params.getOrDefault("data", params.getOrDefault("url", ""));
+        String query = params.getOrDefault("query", params.getOrDefault("title", ""));
+        Map<String, Object> res;
+        long t0 = System.currentTimeMillis();
+        if (!acquire(ex)) return;
+        try {
+            switch (path) {
+                case "/plugin/search" -> {
+                    if (plugin.isBlank() || query.isBlank()) {
+                        send(ex, 400, "{\"ok\":false,\"error\":\"plugin + query requis\"}");
+                        return;
+                    }
+                    res = PluginRoutes.search(plugin, query);
+                }
+                case "/plugin/load" -> {
+                    if (plugin.isBlank() || data.isBlank()) {
+                        send(ex, 400, "{\"ok\":false,\"error\":\"plugin + data requis\"}");
+                        return;
+                    }
+                    res = PluginRoutes.load(plugin, data);
+                }
+                case "/plugin/links" -> {
+                    if (plugin.isBlank() || data.isBlank()) {
+                        send(ex, 400, "{\"ok\":false,\"error\":\"plugin + data requis\"}");
+                        return;
+                    }
+                    res = PluginRoutes.links(plugin, data);
+                }
+                case "/plugin/invoke" -> {
+                    if (plugin.isBlank()) {
+                        send(ex, 400, "{\"ok\":false,\"error\":\"plugin requis\"}");
+                        return;
+                    }
+                    JsonObject args = (body != null && body.has("args") && body.get("args").isJsonObject())
+                            ? body.getAsJsonObject("args") : null;
+                    String className = params.getOrDefault("class", "");
+                    String method = params.getOrDefault("method", "");
+                    if (className.isBlank() || method.isBlank()) {
+                        send(ex, 400, "{\"ok\":false,\"error\":\"class + method requis\"}");
+                        return;
+                    }
+                    res = PluginRoutes.invoke(plugin, className, method, args);
+                }
+                default -> {
+                    send(ex, 404, "{\"ok\":false,\"error\":\"not_found\"}");
+                    return;
+                }
+            }
+            System.out.println("[resolver] " + path + " plugin=" + pluginNamePublic(plugin)
+                    + " ok=" + res.get("ok") + " en " + (System.currentTimeMillis() - t0) + " ms");
+            send(ex, 200, GsonHolder.json(res));
+        } finally {
+            GUARD.release();
+            IN_FLIGHT.decrementAndGet();
+        }
+    }
+
     private static boolean acquire(HttpExchange ex) throws IOException {
         IN_FLIGHT.incrementAndGet();
         try {
@@ -121,6 +210,14 @@ public final class ResolverServer {
         if (h != null && KEY.equals(h)) return true;
         String q = queryParams(ex).get("key");
         return q != null && KEY.equals(q);
+    }
+
+    /** Nom court du plugin pour les logs d'audit (dernier segment de l'URL). */
+    static String pluginNamePublic(String cs3Url) {
+        if (cs3Url == null || cs3Url.isBlank()) return "?";
+        String name = cs3Url.substring(cs3Url.lastIndexOf('/') + 1);
+        int i = name.indexOf('.');
+        return i > 0 ? name.substring(0, i) : name;
     }
 
     private static Map<String, String> queryParams(HttpExchange ex) {

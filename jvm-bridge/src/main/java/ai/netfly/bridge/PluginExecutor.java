@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Loads a real .cs3 plugin, calls load(), then executes search(query). */
-final class PluginExecutor {
+public final class PluginExecutor {
     private PluginExecutor() {}
 
     /** Invoke the plugin's own load(...) first; inherited no-arg load() is a fallback. */
@@ -92,7 +92,7 @@ final class PluginExecutor {
         try { return api.getMainUrl(); } catch (Throwable t) { return "<error: " + t.getClass().getSimpleName() + ">"; }
     }
 
-    static Map<String, Object> search(String cs3Path, String entryClass, String providerName, String query) {
+    public static Map<String, Object> search(String cs3Path, String entryClass, String providerName, String query) {
         int before = providers().size();
         Map<String, Object> out = loadPlugin(cs3Path, entryClass);
         if (!Boolean.TRUE.equals(out.get("ok"))) return out;

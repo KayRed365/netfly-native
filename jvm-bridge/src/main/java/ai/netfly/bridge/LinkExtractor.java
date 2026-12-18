@@ -27,7 +27,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * whether the extractors bundled in library-jvm actually ran, or whether the
  * provider just handed back an embed page.
  */
-final class LinkExtractor {
+public final class LinkExtractor {
     private LinkExtractor() {}
 
     static Object callbackProxy(ClassLoader loader, List<Object> sink, String tag) throws Exception {
@@ -65,7 +65,7 @@ final class LinkExtractor {
         }
     }
 
-    static Map<String, Object> loadLinks(String cs3Path, String entryClass, String providerName, String dataUrl) {
+    public static Map<String, Object> loadLinks(String cs3Path, String entryClass, String providerName, String dataUrl) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("stage", "loadLinks");
         out.put("data", dataUrl);

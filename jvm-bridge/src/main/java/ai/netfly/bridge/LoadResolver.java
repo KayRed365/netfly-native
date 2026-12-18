@@ -25,10 +25,10 @@ import java.util.Map;
  * <p>Everything is read by reflection so we never depend on the concrete
  * response subclass a given plugin decided to return.
  */
-final class LoadResolver {
+public final class LoadResolver {
     private LoadResolver() {}
 
-    static Map<String, Object> load(String cs3Path, String entryClass, String providerName, String url) {
+    public static Map<String, Object> load(String cs3Path, String entryClass, String providerName, String url) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("stage", "load");
         out.put("url", url);
