@@ -308,8 +308,13 @@ final class AudioExtract {
                 .header("User-Agent", FETCH_UA)
                 .header("Accept", "*/*");
         if (referer != null && referer.startsWith("http")) rb.header("Referer", referer);
-        java.net.http.HttpResponse<String> resp =
-                client.send(rb.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        java.net.http.HttpResponse<String> resp;
+        try {
+            resp = client.send(rb.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrompu sur " + hostOf(url), ie);
+        }
         if (resp.statusCode() / 100 != 2) {
             throw new IOException("HTTP " + resp.statusCode() + " sur " + hostOf(url));
         }
