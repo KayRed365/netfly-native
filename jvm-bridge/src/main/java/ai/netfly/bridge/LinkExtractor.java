@@ -97,11 +97,6 @@ public final class LinkExtractor {
                     break;
                 }
             }
-            List<Map<String, Object>> partial = describeLinks(links);
-            out.put("sources", partial);
-            out.put("sourceCount", partial.size());
-            out.put("extractorsUsed", distinctHosts(partial));
-            return out;
         }
         List<Map<String, Object>> sources = describeLinks(links);
         List<String> hosts = distinctHosts(sources);
@@ -113,7 +108,193 @@ public final class LinkExtractor {
         out.put("directCount", sources.stream().filter(s -> !"iframe".equals(s.get("type")) && !"unknown".equals(s.get("type"))).count());
         out.put("ok", !sources.isEmpty());
         if (sources.isEmpty()) out.put("error", "loadLinks() emitted no source");
+        // CHANTIER 11/12 (mission 19/12) : le plugin a répondu mais n'a émis
+        // AUCUN flux (Coflix, FrenchStream, Wiflix... émettent via des iframes
+        // d'hébergeurs). Règle de mission : TOUT iframe passe par la chaîne
+        // d'extracteurs AVANT d'être montré. On découvre les hébergeurs de la
+        // page épisode et on exécute la chaîne familiale complète sur chacun —
+        // l'iframe n'est un repli que si TOUS les extracteurs ont échoué.
+        if (sources.isEmpty() && dataUrl != null && dataUrl.startsWith("http")) {
+            try {
+                Map<String, Object> disc = pageDiscovery(dataUrl);
+                out.put("pageDiscovery", disc.get("summary"));
+                out.put("pageAttempts", disc.get("attempts"));
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> found = (List<Map<String, Object>>) disc.get("sources");
+                if (found != null && !found.isEmpty()) {
+                    out.put("sources", found);
+                    out.put("sourceCount", found.size());
+                    out.put("extractorsUsed", distinctHosts(found));
+                    out.put("extractorsUsedCount", distinctHosts(found).size());
+                    out.put("directCount", found.stream().filter(s -> !"embed".equals(s.get("type"))).count());
+                    out.put("ok", true);
+                    out.remove("error");
+                }
+            } catch (Throwable dt) {
+                out.put("pageDiscoveryError", String.valueOf(dt.getMessage()));
+            }
+        }
         return out;
+    }
+
+    /**
+     * Découverte générique d'hébergeurs sur une page épisode (loadLinks à vide).
+     * Récupère le HTML, extrait tous les iframes/liens d'hébergeurs externes,
+     * puis exécute la chaîne familiale (ExtractorFamily.run — TOUS les
+     * extracteurs du domaine, deux passes de Referer) sur chacun, en parallèle.
+     * Une source n'est émise que si au moins un extracteur a produit un flux ;
+     * sinon l'iframe est conservé en repli « embed » (type=embed), avec la
+     * raison du dernier échec — jamais un « hébergeur HS » sans preuve.
+     */
+    private static Map<String, Object> pageDiscovery(String pageUrl) throws Exception {
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<Map<String, Object>> attempts = new ArrayList<>();
+        List<Map<String, Object>> sources = new ArrayList<>();
+        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.NORMAL).build();
+        java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(pageUrl))
+                .timeout(java.time.Duration.ofSeconds(15))
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+                .header("Accept", "text/html,application/xhtml+xml,*/*")
+                .header("Accept-Language", "fr-FR,fr;q=0.9")
+                .GET().build();
+        java.net.http.HttpResponse<String> resp;
+        try {
+            resp = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new java.io.IOException("interrompu");
+        }
+        String html = resp.body() == null ? "" : resp.body();
+        out.put("summary", new LinkedHashMap<>(Map.of(
+                "page", pageUrl, "http", resp.statusCode(), "bytes", html.length())));
+        if (resp.statusCode() / 100 != 2) {
+            attempts.add(Map.of("stage", "pageDiscovery", "url", pageUrl, "result", "fail", "reason", "HTTP " + resp.statusCode()));
+            out.put("attempts", attempts);
+            out.put("sources", sources);
+            return out;
+        }
+        List<String> candidates = hosterCandidates(html, pageUrl);
+        ((Map<String, Object>) out.get("summary")).put("candidates", candidates.size());
+        if (candidates.isEmpty()) {
+            out.put("attempts", attempts);
+            out.put("sources", sources);
+            return out;
+        }
+        // Extraction en parallèle (4 fils), budget global 100 s — le BFF
+        // appelle /plugin-links avec 130 s.
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            List<java.util.concurrent.Future<Map<String, Object>>> futures = new ArrayList<>();
+            for (String cand : candidates) {
+                futures.add(pool.submit(() -> {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("candidate", cand);
+                    List<Object> famLinks = new ArrayList<>();
+                    List<Object> famSubs = new ArrayList<>();
+                    try {
+                        ExtractorFamily.Outcome fam = ExtractorFamily.run(cand, null, famLinks, famSubs);
+                        row.put("tried", fam.tried());
+                        row.put("extractor", fam.extractor());
+                        if (fam.ok()) {
+                            List<Map<String, Object>> rows = describeLinks(fam.links());
+                            rows.forEach(r -> r.put("referer", cand));
+                            row.put("ok", true);
+                            row.put("sources", rows);
+                        } else {
+                            row.put("ok", false);
+                            String reason = fam.attempts().isEmpty() ? "aucun extracteur du domaine"
+                                    : String.valueOf(fam.attempts().get(fam.attempts().size() - 1).get("reason"));
+                            row.put("reason", reason);
+                            row.put("embed", true);
+                        }
+                        attempts.addAll(fam.attempts());
+                    } catch (Throwable t) {
+                        row.put("ok", false);
+                        row.put("reason", String.valueOf(t.getMessage()));
+                    }
+                    System.err.printf("[extract-attempt] source=pageDiscovery extractor=chain url=%s status=%s%n",
+                            cand, row.get("ok"));
+                    return row;
+                }));
+            }
+            long deadline = System.currentTimeMillis() + 100_000L;
+            for (var fut : futures) {
+                Map<String, Object> row;
+                try {
+                    row = fut.get(Math.max(1, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.TimeoutException te) {
+                    fut.cancel(true);
+                    continue;
+                }
+                if (Boolean.TRUE.equals(row.get("ok"))) {
+                    @SuppressWarnings("unchecked")
+                    List<Map<String, Object>> rows = (List<Map<String, Object>>) row.get("sources");
+                    if (rows != null) sources.addAll(rows);
+                } else if (Boolean.TRUE.equals(row.get("embed"))) {
+                    Map<String, Object> emb = new LinkedHashMap<>();
+                    emb.put("host", hostLabel(String.valueOf(row.get("candidate"))));
+                    emb.put("url", row.get("candidate"));
+                    emb.put("type", "embed");
+                    emb.put("referer", pageUrl);
+                    emb.put("reason", row.get("reason"));
+                    emb.put("attempts", row.get("tried"));
+                    sources.add(emb);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        out.put("attempts", attempts);
+        out.put("sources", sources);
+        return out;
+    }
+
+    /** Tous les liens d'hébergeurs externes d'une page (iframes d'abord). */
+    private static List<String> hosterCandidates(String html, String pageUrl) {
+        Set<String> seen = new LinkedHashSet<>();
+        String pageHost = hostLabel(pageUrl);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:(?:<iframe[^>]+(?:src|data-src)|(?:src|href|data-src))\\s*=\\s*[\"'])([^\"']+)[\"']", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(html);
+        while (m.find()) {
+            String u = m.group(1).trim();
+            if (u.isEmpty() || u.startsWith("#") || u.startsWith("javascript:") || u.startsWith("data:")) continue;
+            if (u.startsWith("//")) u = "https:" + u;
+            else if (u.startsWith("/")) {
+                try { u = new java.net.URI(pageUrl).resolve(u).toString(); } catch (Exception e) { continue; }
+            }
+            if (!u.startsWith("http")) continue;
+            String host = hostLabel(u);
+            if (host.isBlank() || host.equals(pageHost)) continue;
+            if (!isHosterUrl(u)) continue;
+            seen.add(u);
+            if (seen.size() >= 24) break;
+        }
+        return new ArrayList<>(seen);
+    }
+
+    /** Vrai si l'URL ressemble à un lecteur d'hébergeur (embed/e/v/d/f, hoster connu). */
+    private static boolean isHosterUrl(String u) {
+        String low = u.toLowerCase(Locale.ROOT);
+        if (low.contains("/player") && low.endsWith(".php")) return true;
+        for (String fam : new String[]{
+                "uqload", "voe", "vidzy", "dood", "dsvplay", "filemoon", "moonplayer", "streamwish", "wishfast",
+                "mixdrop", "vidoza", "multiup", "trakx", "moviez", "ansembed", "vidmoly", "molyto", "molybiz",
+                "ok.ru", "okru", "supervideo", "streamtape", "vixcloud", "sendvid", "dailymotion", "youtube",
+                "swhg", "oneupload", "pixeldrain", "vmptp", "vmpx", "vipbox", "kulidyb", "fviagx", "teresapoliticallearn",
+                "megankiddifference", "caseyseemavoid", "gembed", "hdvid", "upstream", "fembed", "tape", "emturbovid",
+                "fastplay", "filelions", "lion", "vidguard", "guce", "bigwarp", "buneydispm", "sibnet"}) {
+            if (low.contains(fam)) return true;
+        }
+        return java.util.regex.Pattern.compile("/(e|v|d|f|embed|video|player)/[\\w.-]+", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(low).find()
+                || low.matches(".*embed-[\\w]+\\.html.*");
+    }
+
+    private static String hostLabel(String u) {
+        try { return new java.net.URI(u).getHost().toLowerCase(Locale.ROOT).replaceFirst("^www\\.", ""); }
+        catch (Exception e) { return ""; }
     }
 
     /**
