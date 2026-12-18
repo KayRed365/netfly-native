@@ -88,11 +88,43 @@ final class AudioExtract {
             Files.createDirectories(AUDIO_DIR);
             Path out = job.file();
             Path tmp = AUDIO_DIR.resolve(job.id + ".part.aac");
-            List<String> cmd = new ArrayList<>(List.of(
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-                    "-user_agent", "Mozilla/5.0 (NetflyAudio)",
-                    "-i", url));
-            if (referer != null && referer.startsWith("http")) cmd.addAll(List.of("-referer", referer));
+            // CHANTIER 13 (QA 2026-12-18, preuve curl) : les familles Vidzy
+            // signent LEURS PLAYLISTS ET LEURS SEGMENTS par une query (s=…&e=…)
+            // portée uniquement par l'URL master — ffmpeg ne la propage pas aux
+            // playlists enfants ni aux segments (403 sur a0/index.m3u8 puis sur
+            // seg0000.ts, « Stream map matches no streams »). On télécharge la
+            // chaîne HLS côté JVM (master -> groupe AUDIO -> playlist), on
+            // réécrit chaque URI en URL ABSOLUE avec la query signée, et on
+            // donne à ffmpeg ce manifeste local autonome.
+            String inputUrl = url;
+            Path localPlaylist = null;
+            try {
+                localPlaylist = rewriteHlsAudio(url, referer, AUDIO_DIR.resolve(job.id + ".playlist.m3u8"));
+                if (localPlaylist != null) {
+                    inputUrl = localPlaylist.toString();
+                    System.out.println("[audio] playlist HLS réécrite (groupe audio signé) pour " + hostOf(url));
+                }
+            } catch (Exception rewriteErr) {
+                System.out.println("[audio] réécriture HLS impossible (" + rewriteErr.getMessage()
+                        + ") : ffmpeg tente l'URL d'origine");
+                localPlaylist = null;
+            }
+            List<String> cmd = new ArrayList<>();
+            if (localPlaylist != null) {
+                // Manifeste local : autoriser les requêtes https enfants (les
+                // segments signés) ; -user_agent / -referer n'existent que pour
+                // l'entrée http(s) — sur « file » ffmpeg les refuse.
+                cmd.addAll(List.of(
+                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+                        "-protocol_whitelist", "file,https,tls,tcp",
+                        "-i", inputUrl));
+            } else {
+                cmd.addAll(List.of(
+                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+                        "-user_agent", FETCH_UA,
+                        "-i", inputUrl));
+                if (referer != null && referer.startsWith("http")) cmd.addAll(List.of("-referer", referer));
+            }
             cmd.addAll(List.of("-map", "0:a:0", "-vn", "-c:a", "copy", "-f", "adts", tmp.toString()));
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(false);
@@ -159,7 +191,7 @@ final class AudioExtract {
 
     /** Purge des fichiers périmés (TTL) — appelé à chaque /audio/file. */
     static void purge() {
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(AUDIO_DIR, "*.{aac,part.aac}")) {
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(AUDIO_DIR, "*.{aac,part.aac,playlist.m3u8}")) {
             long now = System.currentTimeMillis();
             for (Path p : ds) {
                 try {
@@ -177,5 +209,110 @@ final class AudioExtract {
         out.put("inFlight", IN_FLIGHT.get());
         if (job.error != null) out.put("error", job.error);
         return out;
+    }
+
+    /* ------------------------------------------------------------- */
+    /* HLS signé : réécriture de la chaîne playlist -> segments       */
+    /* ------------------------------------------------------------- */
+
+    private static final java.util.regex.Pattern AUDIO_GROUP_RE = java.util.regex.Pattern.compile(
+            "#EXT-X-MEDIA:TYPE=AUDIO[^\r\n]*?URI=\"([^\"]+)\"", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern VARIANT_RE = java.util.regex.Pattern.compile(
+            "#EXT-X-STREAM-INF[^\r\n]*\r?\n([^#\r\n][^\r\n]*)");
+
+    /** UA envoyé aux hébergeurs (identique à la commande ffmpeg). */
+    private static final String FETCH_UA = "Mozilla/5.0 (NetflyAudio)";
+
+    /**
+     * Télécharge la chaîne HLS du flux et écrit un manifeste LOCAL où chaque
+     * URI est une URL absolue portant la query signée du parent. Renvoie le
+     * chemin du fichier écrit, ou null si le flux n'est pas un HLS en besoin
+     * de réécriture (mp4 direct, m3u8 déjà autonome sans query).
+     */
+    static Path rewriteHlsAudio(String url, String referer, Path target) throws IOException {
+        if (!url.toLowerCase().contains(".m3u8")) return null;
+        String query = uriQuery(url);
+        String master = httpText(url, referer);
+        String childUri = null;
+        var am = AUDIO_GROUP_RE.matcher(master);
+        if (am.find()) childUri = am.group(1).trim();
+        if (childUri == null || childUri.isBlank()) {
+            var vm = VARIANT_RE.matcher(master);
+            if (vm.find()) childUri = vm.group(1).trim();
+        }
+        if (childUri == null || childUri.isBlank()) return null;
+        java.net.URI abs = java.net.URI.create(url).resolve(childUri.replaceAll(" ", "%20"));
+        String childUrl = abs.toString();
+        // La signature du parent ne porte pas : on l'ajoute aux enfants.
+        if (query != null && !query.isBlank() && !childUrl.contains(query)) {
+            childUrl = childUrl + (childUrl.contains("?") ? "&" : "?") + query;
+        }
+        String child = httpText(childUrl, referer);
+        StringBuilder sb = new StringBuilder(child.length() + 512);
+        boolean changed = false;
+        for (String line : child.split("\r?\n", -1)) {
+            String t = line.trim();
+            if (t.isEmpty()) { sb.append(line).append('\n'); continue; }
+            if (t.startsWith("#")) {
+                // Les tags EXT-X-KEY/EXT-X-MAP peuvent porter des URI relatives.
+                var km = java.util.regex.Pattern.compile("URI=\"([^\"]+)\"").matcher(t);
+                StringBuilder fixed = new StringBuilder();
+                int last = 0;
+                while (km.find()) {
+                    String u = km.group(1);
+                    if (u.startsWith("http") || u.startsWith("data:")) continue;
+                    String nu = java.net.URI.create(childUrl).resolve(u.replaceAll(" ", "%20")).toString();
+                    if (query != null && !query.isBlank() && !nu.contains(query)
+                            && !nu.toLowerCase().endsWith(".m3u8")) {
+                        nu = nu + (nu.contains("?") ? "&" : "?") + query;
+                    }
+                    fixed.append(t, last, km.start(1)).append(nu);
+                    last = km.end(1);
+                    changed = true;
+                }
+                if (last > 0) { fixed.append(t, last, t.length()); sb.append(fixed).append('\n'); }
+                else sb.append(line).append('\n');
+                continue;
+            }
+            // URI de segment : URL absolue + signature du parent.
+            String nu = java.net.URI.create(childUrl).resolve(t.replaceAll(" ", "%20")).toString();
+            if (query != null && !query.isBlank() && !nu.contains(query)) {
+                nu = nu + (nu.contains("?") ? "&" : "?") + query;
+            }
+            sb.append(nu).append('\n');
+            changed = true;
+        }
+        if (!changed) return null;
+        Files.writeString(target, sb.toString(), java.nio.charset.StandardCharsets.UTF_8);
+        return target;
+    }
+
+    /** Query de l'URL (sans le « ? »), null si absente. */
+    private static String uriQuery(String url) {
+        int q = url.indexOf('?');
+        return q < 0 ? null : url.substring(q + 1);
+    }
+
+    /** Hôte lisible pour les logs (ex. v6.vidzy.org). */
+    private static String hostOf(String url) {
+        try { return java.net.URI.create(url).getHost(); }
+        catch (Exception e) { return "?"; }
+    }
+
+    /** GET texte avec UA + Referer optionnel (gestion d'erreur via IOException). */
+    private static String httpText(String url, String referer) throws IOException {
+        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.NORMAL).build();
+        var rb = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                .timeout(java.time.Duration.ofSeconds(12))
+                .header("User-Agent", FETCH_UA)
+                .header("Accept", "*/*");
+        if (referer != null && referer.startsWith("http")) rb.header("Referer", referer);
+        java.net.http.HttpResponse<String> resp =
+                client.send(rb.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() / 100 != 2) {
+            throw new IOException("HTTP " + resp.statusCode() + " sur " + hostOf(url));
+        }
+        return resp.body();
     }
 }
