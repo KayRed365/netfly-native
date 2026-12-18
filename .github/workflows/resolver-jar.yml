@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - "resolver-jvm/src/**"
+      - "resolver-jvm/libs/**"
+      - "jvm-bridge/src/**"
       - "resolver-jvm/scripts/fetch-libs.sh"
       - "resolver-jvm/scripts/build-jar.sh"
       - ".github/workflows/resolver-jar.yml"
