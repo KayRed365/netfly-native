@@ -189,16 +189,17 @@ const run = async () => {
       fail(`erreur de synchronisation affichée : ${await textOf(syncError)}`);
     }
 
-    // 8. CHANTIER 2 — MIGRATION des URLs mortes : la liste des dépôts ne doit
-    //    plus contenir « CuxPlug » (URL supprimée en amont) ni l'ancienne URL
-    //    CNC (main/), et doit contenir « AnimeX » (successeur) + « CNC Verse »
+    // 8. CHANTIER 2 + MISSION 2026-12-18 — MIGRATION des URLs mortes : la liste
+    //    ne doit plus contenir « CuxPlug » (supprimé en amont) ni l'ancienne URL
+    //    CNC (main/), et doit contenir « Phisher » (successeur — AnimeX est
+    //    devenu indonésien, preuve curl plugins.json language=id) + « CNC Verse »
     //    (URL builds). Preuve visible à l'écran comme pour l'utilisateur.
     const pageText = await textOf(await browser.$('body', { strict: false }));
     if (/CuxPlug/i.test(pageText)) {
       fail(`le dépôt mort « CuxPlug » est toujours affiché — la migration loadProfileRepos n'a pas tourné`);
     }
-    if (!/AnimeX/i.test(pageText)) {
-      fail(`« AnimeX » (successeur de CuxPlug) absent de la liste des dépôts`);
+    if (!/Phisher/i.test(pageText)) {
+      fail(`« Phisher » (successeur d'AnimeX) absent de la liste des dépôts`);
     }
     if (!/CNC Verse/i.test(pageText)) {
       fail(`« CNC Verse » absent de la liste des dépôts`);
@@ -206,7 +207,7 @@ const run = async () => {
     if (pageText.includes('raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/main/CNC.json')) {
       fail(`l'ancienne URL CNC (main/CNC.json, 404) est toujours affichée`);
     }
-    console.log('[e2e-windows] migration des dépôts intégrés vérifiée : CuxPlug disparu, AnimeX + CNC Verse présents');
+    console.log('[e2e-windows] migration des dépôts intégrés vérifiée : CuxPlug disparu, Phisher + CNC Verse présents');
 
     assert.ok(installed > 0, 'au moins une source installée');
     console.log('[e2e-windows] SUCCÈS : ToS OK, synchronisation OK, interface OK');
