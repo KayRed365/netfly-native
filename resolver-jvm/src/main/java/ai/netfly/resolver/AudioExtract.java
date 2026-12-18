@@ -28,6 +28,12 @@ final class AudioExtract {
             System.getenv().getOrDefault("AUDIO_CACHE_DIR", System.getProperty("java.io.tmpdir", "/tmp") + "/netfly-audio"));
     private static final long MAX_BYTES = 2L * 1024 * 1024 * 1024;
     private static final long MAX_WALL_MS = 25L * 60 * 1000;
+
+    /** Budget temps d'un job (accesseur pour la boucle de streaming live). */
+    static long wallMs() { return MAX_WALL_MS; }
+
+    /** Fichier .part.aac en cours d'écriture par FFmpeg (streaming live). */
+    static Path partFile(String id) { return AUDIO_DIR.resolve(id + ".part.aac"); }
     private static final int MAX_CONCURRENT = Integer.parseInt(
             System.getenv().getOrDefault("AUDIO_MAX_CONCURRENT", "2"));
     private static final java.util.concurrent.Semaphore GUARD = new java.util.concurrent.Semaphore(MAX_CONCURRENT);

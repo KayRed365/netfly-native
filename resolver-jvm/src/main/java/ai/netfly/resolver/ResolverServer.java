@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -224,6 +226,15 @@ public final class ResolverServer {
                 AudioExtract.Job job = AudioExtract.byFileId(id);
                 if (job == null) { send(ex, 404, "{\"ok\":false,\"error\":\"job inconnu\"}"); return; }
                 Map<String, Object> out = AudioExtract.describe(job);
+                // CHANTIER 13 : taille LIVE du .part.aac pendant running — le
+                // client démarre le streaming progressif dès 16 Ko (frames ADTS
+                // valides) au lieu d'attendre la fin de l'extraction.
+                if ("running".equals(job.status)) {
+                    try {
+                        Path part = AudioExtract.partFile(id);
+                        if (Files.isRegularFile(part)) out.put("bytes", Files.size(part));
+                    } catch (IOException ignored) { /* part pas encore créée */ }
+                }
                 out.put("ok", true);
                 out.put("audioId", job.id);
                 out.put("audioUrl", "/audio/file/" + job.id);
@@ -234,6 +245,26 @@ public final class ResolverServer {
             String id = path.substring("/audio/file/".length());
             AudioExtract.Job job = AudioExtract.byFileId(id);
             if (job == null) { send(ex, 404, "{\"ok\":false,\"error\":\"audio inconnu\"}"); return; }
+            // CHANTIER 13 (QA 2026-12-18) : STREAMING PENDANT l'extraction —
+            // la mission interdit d'attendre que « le fichier soit entièrement
+            // téléchargé ». Pendant status=running, si FFmpeg a déjà écrit au
+            // moins 16 Ko (frames ADTS valides), on sert le .part.aac en mode
+            // CHUNKED et on continue de suivre le fichier jusqu'à la fin du job
+            // (comme un `tail -f`) : le <audio> démarre en direct, ~1 min après
+            // le clic au lieu de 3 min (preuve réelle : 23,5 Mo AAC extraits en
+            // 80 s — la lecture peut commencer dès les ~10 premières secondes).
+            if ("running".equals(job.status)) {
+                Path part = AudioExtract.partFile(id);
+                if (Files.isRegularFile(part) && Files.size(part) >= 16 * 1024) {
+                    streamGrowingFile(ex, part, job);
+                    return;
+                }
+                Map<String, Object> out = AudioExtract.describe(job);
+                out.put("ok", false);
+                out.put("hint", "extraction en cours, quelques secondes avant le premier chunk");
+                send(ex, 409, GsonHolder.json(out));
+                return;
+            }
             if (!"done".equals(job.status)) {
                 Map<String, Object> out = AudioExtract.describe(job);
                 out.put("ok", false);
@@ -285,6 +316,70 @@ public final class ResolverServer {
             String msg = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
             send(ex, 500, "{\"ok\":false,\"error\":\"" + escape(String.valueOf(msg)) + "\"}");
         }
+    }
+
+    /**
+     * CHANTIER 13 : sert un fichier AAC en cours d'écriture par FFmpeg —
+     * réponse 200 en mode CHUNKED (longueur inconnue), lecture « tail -f » :
+     * on écoule ce qui existe, on attend que FFmpeg écrive la suite, jusqu'à
+     * la fin du job ou la déconnexion du client. Les 16 Ko de garde évitent
+     * de servir un en-tête ADTS tronqué.
+     */
+    private static void streamGrowingFile(HttpExchange ex, Path part, AudioExtract.Job job) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", "audio/aac");
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+        ex.sendResponseHeaders(200, 0); // 0 = chunked
+        long t0 = System.currentTimeMillis();
+        long sent = 0;
+        System.out.println("[audio] stream live " + job.id + " (extraction en cours, streaming progressif)");
+        try (OutputStream os = ex.getResponseBody()) {
+            long pos = 0;
+            byte[] buf = new byte[16384];
+            long idleMs = 0;
+            while (true) {
+                long size = Files.size(part);
+                if (size > pos) {
+                    try (var in = java.nio.file.Files.newInputStream(part)) {
+                        long skipped = in.skip(pos);
+                        while (skipped < pos) skipped += in.skip(pos - skipped);
+                        long avail = size - pos;
+                        int r;
+                        while (sent < Long.MAX_VALUE && pos < size
+                                && (r = in.read(buf, 0, (int) Math.min(buf.length, avail))) != -1) {
+                            os.write(buf, 0, r);
+                            os.flush();
+                            pos += r;
+                            sent += r;
+                            avail -= r;
+                            idleMs = 0;
+                        }
+                    }
+                }
+                String st = job.status;
+                if (!"running".equals(st)) {
+                    // job fini : écouler ce qui reste puis terminer
+                    long remaining = Files.size(part);
+                    if ("error".equals(st) || remaining <= pos) break;
+                    try (var in = java.nio.file.Files.newInputStream(part)) {
+                        long skipped = in.skip(pos);
+                        while (skipped < pos) skipped += in.skip(pos - skipped);
+                        int r;
+                        while ((r = in.read(buf)) != -1) { os.write(buf, 0, r); os.flush(); pos += r; sent += r; }
+                    }
+                    break;
+                }
+                if (System.currentTimeMillis() - t0 > AudioExtract.wallMs()) break;
+                if (++idleMs % 120 == 0) os.flush(); // keepalive toutes les ~60 s
+                Thread.sleep(500);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException clientGone) {
+            // déconnexion navigateur : normal (seek, fermeture du player)
+        }
+        System.out.println("[audio] stream live " + job.id + " terminé : " + sent + " o en "
+                + (System.currentTimeMillis() - t0) + " ms (status=" + job.status + ")");
     }
 
     private static boolean acquire(HttpExchange ex) throws IOException {
