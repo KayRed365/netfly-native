@@ -42,7 +42,7 @@ public final class PluginExecutor {
         return null;
     }
 
-    static Map<String, Object> loadPlugin(String cs3Path, String entryClass) {
+    public static Map<String, Object> loadPlugin(String cs3Path, String entryClass) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pluginClassName", entryClass);
         int before = providers().size();

@@ -59,13 +59,55 @@ final class PluginRoutes {
         try {
             Path p = pluginFile(cs3Url);
             String entry = entryClass(p, out);
-            Map<String, Object> res = PluginExecutor.search(p.toString(), entry, null, query);
-            out.putAll(res);
-            out.put("ok", Boolean.TRUE.equals(res.get("ok")));
+            // Un plugin .cs3 peut enregistrer PLUSIEURS providers (ex. NebryxGF +
+            // French streamGF dans le même jar). Ancien comportement : seul le
+            // PREMIER provider de la liste était interrogé — l'ordre d'inscription
+            // n'étant pas déterministe, la moitié des recherches tombait sur un
+            // provider hors sujet. On interroge TOUS les providers et on fusionne.
+            Map<String, Object> loaded = PluginExecutor.loadPlugin(p.toString(), entry);
+            List<Map<String, Object>> merged = new ArrayList<>();
+            String lastError = null;
+            boolean anyOk = Boolean.TRUE.equals(loaded.get("ok")) && loaded.get("providers") != null;
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> providers = anyOk
+                    ? (List<Map<String, Object>>) loaded.get("providers")
+                    : List.of();
+            int searched = 0;
+            for (Map<String, Object> pr : providers) {
+                if (searched >= 8) break;
+                String name = pr == null ? null : String.valueOf(pr.get("name"));
+                if (name == null || name.isBlank() || "null".equals(name)) continue;
+                searched++;
+                Map<String, Object> res = PluginExecutor.search(p.toString(), entry, name, query);
+                if (Boolean.TRUE.equals(res.get("ok"))) {
+                    Object rs = res.get("results");
+                    if (rs instanceof List<?> l) {
+                        for (Object r : l) {
+                            if (merged.size() >= 25) break;
+                            if (r instanceof Map<?, ?> row) {
+                                Map<String, Object> copy = new LinkedHashMap<>();
+                                for (Map.Entry<?, ?> e : row.entrySet()) {
+                                    copy.put(String.valueOf(e.getKey()), e.getValue());
+                                }
+                                copy.put("provider", name);
+                                merged.add(copy);
+                            }
+                        }
+                    }
+                } else {
+                    lastError = String.valueOf(res.get("error"));
+                }
+            }
+            out.put("ok", !providers.isEmpty() && searched > 0);
+            out.put("results", merged);
+            out.put("resultCount", merged.size());
+            out.put("searchedProviders", searched);
             out.put("plugin", cs3Url);
             out.put("elapsedMs", System.currentTimeMillis() - t0);
-            logAttempt(pluginName(cs3Url), "search", Boolean.TRUE.equals(res.get("ok")),
-                    String.valueOf(res.getOrDefault("resultCount", "0")), String.valueOf(res.get("error")));
+            if (out.get("ok") == Boolean.FALSE && lastError != null) out.put("error", lastError);
+            logAttempt(pluginName(cs3Url), "search", Boolean.TRUE.equals(out.get("ok")),
+                    String.valueOf(merged.size()) + " résultats via " + searched + " provider(s)",
+                    String.valueOf(out.get("error")));
         } catch (Throwable t) {
             fail(out, t);
             logAttempt(pluginName(cs3Url), "search", false, "0", String.valueOf(t.getMessage()));
@@ -79,7 +121,10 @@ final class PluginRoutes {
         try {
             Path p = pluginFile(cs3Url);
             String entry = entryClass(p, out);
-            Map<String, Object> res = LoadResolver.load(p.toString(), entry, null, data);
+            // Le data (URL de fiche) identifie le provider : on résout le provider
+            // dont le mainUrl correspond à l'hôte du lien (voir resolveProvider).
+            String provider = resolveProvider(p, entry, data);
+            Map<String, Object> res = LoadResolver.load(p.toString(), entry, provider, data);
             out.putAll(res);
             out.put("ok", Boolean.TRUE.equals(res.get("ok")));
             out.put("plugin", cs3Url);
@@ -100,7 +145,8 @@ final class PluginRoutes {
         try {
             Path p = pluginFile(cs3Url);
             String entry = entryClass(p, out);
-            Map<String, Object> res = LinkExtractor.loadLinks(p.toString(), entry, null, data);
+            String provider = resolveProvider(p, entry, data);
+            Map<String, Object> res = LinkExtractor.loadLinks(p.toString(), entry, provider, data);
             out.putAll(res);
             out.put("ok", Boolean.TRUE.equals(res.get("ok")));
             out.put("plugin", cs3Url);
@@ -148,6 +194,55 @@ final class PluginRoutes {
         }
         if (out != null) out.put("pluginClassName", entry);
         return entry;
+    }
+
+    /**
+     * Résout le provider d'un plugin multi-providers par l'HÔTE du data URL.
+     * Les plugins GramFlix enregistrent plusieurs sites (NebryxGF, French
+     * streamGF, ...) dans un même jar : passer le premier venu faisait exécuter
+     * load()/loadLinks() sur le MAUVAIS site (accepted=false, 0 source).
+     * Le data est soit un JSON {"url": ...}, soit une URL brute.
+     */
+    @SuppressWarnings("unchecked")
+    private static String resolveProvider(Path p, String entry, String data) {
+        String host = hostOf(data);
+        if (host == null) return null;
+        try {
+            Map<String, Object> loaded = PluginExecutor.loadPlugin(p.toString(), entry);
+            Object raw = loaded.get("providers");
+            if (!(raw instanceof List<?> providers)) return null;
+            String first = null;
+            for (Object o : providers) {
+                if (!(o instanceof Map<?, ?> pr)) continue;
+                String name = String.valueOf(pr.get("name"));
+                String mainUrl = String.valueOf(pr.get("mainUrl"));
+                if ("null".equals(name) || name.isBlank()) continue;
+                if (first == null) first = name;
+                String mh = hostOf(mainUrl);
+                if (mh != null && (mh.equals(host) || mh.endsWith("." + host) || host.endsWith("." + mh))) {
+                    return name;
+                }
+            }
+            return first;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Hôte d'un data JSON {"url":...} ou d'une URL brute (null si introuvable). */
+    private static String hostOf(String data) {
+        String url = data == null ? "" : data.trim();
+        if (url.startsWith("{")) {
+            try {
+                com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(url).getAsJsonObject();
+                if (o.has("url") && !o.get("url").isJsonNull()) url = o.get("url").getAsString();
+                else return null;
+            } catch (Exception e) { return null; }
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
+        try {
+            return new java.net.URI(url).getHost();
+        } catch (Exception e) { return null; }
     }
 
     // ------------------------------------------------------------------
