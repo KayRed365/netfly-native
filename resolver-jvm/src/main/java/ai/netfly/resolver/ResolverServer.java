@@ -79,6 +79,14 @@ public final class ResolverServer {
             routePlugin(ex, path);
             return;
         }
+        if (path.equals("/audio/extract") || path.equals("/audio/status") || path.startsWith("/audio/file/")) {
+            if (!KEY.isEmpty() && !authorized(ex)) {
+                send(ex, 401, "{\"ok\":false,\"error\":\"clé requise\"}");
+                return;
+            }
+            routeAudio(ex, path);
+            return;
+        }
         if (!path.equals("/extract")) {
             send(ex, 404, "{\"ok\":false,\"error\":\"not_found\"}");
             return;
@@ -187,6 +195,95 @@ public final class ResolverServer {
         } finally {
             GUARD.release();
             IN_FLIGHT.decrementAndGet();
+        }
+    }
+
+    /** MISSION CHANTIER 5/13 : extraction + service de la piste audio (mixage VF sur VO).
+     *  Le fichier AAC est servi en STREAMING avec support HTTP Range (206) :
+     *  le navigateur ne télécharge PAS le fichier entier avant lecture —
+     *  l'élément <audio> demande des chunks et lit en direct. */
+    private static void routeAudio(HttpExchange ex, String path) throws IOException {
+        try {
+            AudioExtract.purge();
+            if (path.equals("/audio/extract")) {
+                Map<String, String> params = ex.getRequestMethod().equals("POST")
+                        ? bodyParams(ex) : queryParams(ex);
+                String url = params.getOrDefault("url", "");
+                String referer = params.getOrDefault("referer", "");
+                if (url.isBlank()) { send(ex, 400, "{\"ok\":false,\"error\":\"url requise\"}"); return; }
+                AudioExtract.Job job = AudioExtract.start(url, referer);
+                Map<String, Object> out = AudioExtract.describe(job);
+                out.put("ok", true);
+                out.put("audioId", job.id);
+                out.put("audioUrl", "/audio/file/" + job.id);
+                send(ex, 200, GsonHolder.json(out));
+                return;
+            }
+            if (path.equals("/audio/status")) {
+                String id = queryParams(ex).getOrDefault("id", "");
+                AudioExtract.Job job = AudioExtract.byFileId(id);
+                if (job == null) { send(ex, 404, "{\"ok\":false,\"error\":\"job inconnu\"}"); return; }
+                Map<String, Object> out = AudioExtract.describe(job);
+                out.put("ok", true);
+                out.put("audioId", job.id);
+                out.put("audioUrl", "/audio/file/" + job.id);
+                send(ex, 200, GsonHolder.json(out));
+                return;
+            }
+            // /audio/file/<id> : flux AAC/ADTS avec support Range (206 Partial Content)
+            String id = path.substring("/audio/file/".length());
+            AudioExtract.Job job = AudioExtract.byFileId(id);
+            if (job == null) { send(ex, 404, "{\"ok\":false,\"error\":\"audio inconnu\"}"); return; }
+            if (!"done".equals(job.status)) {
+                Map<String, Object> out = AudioExtract.describe(job);
+                out.put("ok", false);
+                send(ex, 409, GsonHolder.json(out));
+                return;
+            }
+            java.nio.file.Path f = job.file();
+            long len = java.nio.file.Files.size(f);
+            ex.getResponseHeaders().set("Content-Type", "audio/aac");
+            ex.getResponseHeaders().set("Accept-Ranges", "bytes");
+            ex.getResponseHeaders().set("Cache-Control", "public, max-age=600");
+            ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            String range = ex.getRequestHeaders().getFirst("Range");
+            long start = 0, end = len - 1;
+            boolean partial = false;
+            if (range != null && range.matches("bytes=\\d+-.*")) {
+                try {
+                    String[] parts = range.substring("bytes=".length()).split("-", 2);
+                    start = Long.parseLong(parts[0].isBlank() ? "0" : parts[0]);
+                    if (parts.length > 1 && !parts[1].isBlank()) end = Math.min(len - 1, Long.parseLong(parts[1]));
+                    if (start > end || start >= len) {
+                        ex.getResponseHeaders().set("Content-Range", "bytes */" + len);
+                        send(ex, 416, "{\"ok\":false,\"error\":\"range invalide\"}");
+                        return;
+                    }
+                    partial = true;
+                } catch (NumberFormatException ignored) { /* Range malformé : tout le fichier */ }
+            }
+            long chunk = end - start + 1;
+            if (partial) {
+                ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + len);
+                ex.sendResponseHeaders(206, chunk);
+            } else {
+                ex.sendResponseHeaders(200, len);
+            }
+            System.out.println("[audio] file " + id + " range=" + (partial ? start + "-" + end : "full") + " / " + len + " o");
+            try (OutputStream os = ex.getResponseBody(); var in = java.nio.file.Files.newInputStream(f)) {
+                long skipped = in.skip(start);
+                while (skipped < start) skipped += in.skip(start - skipped);
+                byte[] buf = new byte[16384];
+                long sent = 0;
+                int r;
+                while (sent < chunk && (r = in.read(buf, 0, (int) Math.min(buf.length, chunk - sent))) != -1) {
+                    os.write(buf, 0, r);
+                    sent += r;
+                }
+            }
+        } catch (Throwable t) {
+            String msg = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            send(ex, 500, "{\"ok\":false,\"error\":\"" + escape(String.valueOf(msg)) + "\"}");
         }
     }
 
