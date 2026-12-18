@@ -194,12 +194,29 @@ const run = async () => {
     //    CNC (main/), et doit contenir « Phisher » (successeur — AnimeX est
     //    devenu indonésien, preuve curl plugins.json language=id) + « CNC Verse »
     //    (URL builds). Preuve visible à l'écran comme pour l'utilisateur.
-    const pageText = await textOf(await browser.$('body', { strict: false }));
-    if (/CuxPlug/i.test(pageText)) {
-      fail(`le dépôt mort « CuxPlug » est toujours affiché — la migration loadProfileRepos n'a pas tourné`);
+    //    MISSION 19/12 : la liste des dépôts charge via loadProfileRepos (RPC
+    //    Supabase) — elle peut arriver APRES « Sources prêtes » : attente bornée
+    //    (45 s) avant de conclure, et dump du DOM en artefact pour tout écart.
+    const depsotsText = async () => textOf(await browser.$('body', { strict: false }));
+    let pageText = await depsotsText();
+    const t0Repos = Date.now();
+    while (!/Phisher/i.test(pageText) && Date.now() - t0Repos < 45_000) {
+      await browser.pause(5_000);
+      pageText = await depsotsText();
     }
     if (!/Phisher/i.test(pageText)) {
+      const heading = (pageText.match(/Dépôts[^\n]*/) || ['absente'])[0];
+      console.log(`[e2e-windows] DIAG dom : heading="${heading}" · longueur=${pageText.length} · début="${pageText.slice(0, 600).replace(/\n/g, ' | ')}"`);
+      try {
+        const fs = await import('node:fs');
+        fs.mkdirSync('out', { recursive: true });
+        fs.writeFileSync('out/fail-dom.txt', pageText);
+        await browser.saveScreenshot && await browser.saveScreenshot('out/fail-dom.png');
+      } catch { /* le dump ne doit jamais masquer l'échec d'origine */ }
       fail(`« Phisher » (successeur d'AnimeX) absent de la liste des dépôts`);
+    }
+    if (/CuxPlug/i.test(pageText)) {
+      fail(`le dépôt mort « CuxPlug » est toujours affiché — la migration loadProfileRepos n'a pas tourné`);
     }
     if (!/CNC Verse/i.test(pageText)) {
       fail(`« CNC Verse » absent de la liste des dépôts`);
