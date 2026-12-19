@@ -160,12 +160,29 @@ final class AudioExtract {
             long t0 = System.currentTimeMillis();
             boolean finished = p.waitFor(MAX_WALL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
             job.elapsedMs = System.currentTimeMillis() - t0;
-            boolean fastFailed = !finished || p.exitValue() != 0
-                    || !Files.isRegularFile(tmp) || Files.size(tmp) == 0;
             if (!finished) p.destroyForcibly();
-            if (fastFailed) {
-                // Repli analyse complète (défauts ffmpeg) : le TS muxé à l'audio
-                // tardive a besoin de toute la durée d'analyse pour l'ADTS.
+            long tmpBytesNow = 0;
+            try { if (Files.isRegularFile(tmp)) tmpBytesNow = Files.size(tmp); } catch (IOException ignored) {}
+            boolean exitBad = !finished || p.exitValue() != 0;
+            if (exitBad && tmpBytesNow > 0) {
+                // Extraction PARTIELLE mais lisible (ex. fin de flux hâtive) :
+                // la servir telle quelle — des lecteurs ont DÉJÀ commencé le
+                // streaming du .part.aac ; le détruire pour une nouvelle passe
+                // remettrait leur flux à zéro (échec E2E 19/12 : 256 Ko servis
+                // puis reset → le <audio> ne jouait jamais).
+                System.out.println("[audio] " + hostOf(url) + " : extraction partielle servie ("
+                        + tmpBytesNow + " o, exit " + (finished ? String.valueOf(p.exitValue()) : "timeout") + ")");
+                Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                job.bytes = tmpBytesNow;
+                job.status = "done";
+                Files.deleteIfExists(errFile);
+                return;
+            }
+            if (exitBad) {
+                // Rien n'a encore été servi (0 o) : repli analyse complète
+                // (défauts ffmpeg) — le TS muxé à l'audio tardive a besoin de
+                // toute la durée d'analyse pour initialiser l'ADTS.
                 System.out.println("[audio] " + hostOf(url)
                         + " : analyse rapide insuffisante (exit " + (finished ? String.valueOf(p.exitValue()) : "timeout")
                         + ") — nouvelle tentative avec l'analyse complète");
