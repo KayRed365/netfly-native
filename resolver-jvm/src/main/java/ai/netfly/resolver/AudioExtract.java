@@ -109,64 +109,80 @@ final class AudioExtract {
                         + ") : ffmpeg tente l'URL d'origine");
                 localPlaylist = null;
             }
-            List<String> cmd = new ArrayList<>();
             // P0-5 (mission régression 19/12) — LE SON DOIT PARTIR < 5 s. Les
             // défauts ffmpeg analysent l'entrée jusqu'à 5 Mo / 5 s avant
             // d'écrire le PREMIER octet de sortie : sur un HLS lent, c'était
-            // TOUTE la latence mesurée en E2E prod (6-10 s avant le son). La
-            // copie audio (-c:a copy) n'a pas besoin d'une analyse profonde :
-            // probesize 1 Mo + analyzeduration 0,5 s + nobuffer font partir
-            // les premiers octets ADTS en ~1-2 s. rw_timeout borne les flux
-            // qui s'ouvrent puis se figent (sinon job « running » éternel).
+            // TOUTE la latence mesurée en E2E prod (6-10 s avant le son).
+            // probesize 2 Mo + analyzeduration 2 s font partir les premiers
+            // octets ADTS en ~2 s. CAS D'ÉCHEC CONNU (E2E 19/12, Uqload) : sur
+            // un TS MUXÉ dont la piste audio n'apparaît que tard dans le
+            // segment, l'ADTS ne peut pas s'initialiser (« sample rate not
+            // set », exit 234) → REPASSE AUTOMATIQUEMENT aux défauts ffmpeg
+            // (analyse complète, plus lente mais fiable).
+            List<String> baseOpts;
             if (localPlaylist != null) {
                 // Manifeste local : autoriser les requêtes https enfants (les
                 // segments signés) ; -user_agent / -referer n'existent que pour
                 // l'entrée http(s) — sur « file » ffmpeg les refuse.
-                cmd.addAll(List.of(
+                baseOpts = List.of(
                         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-                        "-protocol_whitelist", "file,https,tls,tcp",
-                        "-rw_timeout", "15000000",
-                        "-probesize", "1000000",
-                        "-analyzeduration", "500000",
-                        "-fflags", "nobuffer",
-                        "-i", inputUrl));
+                        "-protocol_whitelist", "file,https,tls,tcp");
             } else {
-                cmd.addAll(List.of(
+                List<String> head = new ArrayList<>(List.of(
                         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-                        "-user_agent", FETCH_UA,
-                        "-rw_timeout", "15000000",
-                        "-probesize", "1000000",
-                        "-analyzeduration", "500000",
-                        "-fflags", "nobuffer",
-                        "-i", inputUrl));
-                if (referer != null && referer.startsWith("http")) cmd.addAll(List.of("-referer", referer));
+                        "-user_agent", FETCH_UA));
+                if (referer != null && referer.startsWith("http")) head.add("-referer");
+                baseOpts = referer != null && referer.startsWith("http")
+                        ? List.of(head.get(0), head.get(1), head.get(2), head.get(3), head.get(4), head.get(5), head.get(6), "-referer", referer)
+                        : head;
             }
-            cmd.addAll(List.of("-map", "0:a:0", "-vn", "-c:a", "copy", "-f", "adts", tmp.toString()));
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.redirectErrorStream(false);
-            Process p = pb.start();
-            StringBuilder err = new StringBuilder();
-            Thread errT = new Thread(() -> {
-                try (var in = p.getErrorStream()) {
-                    err.append(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
-                } catch (IOException ignored) {}
-            }, "ffmpeg-stderr");
-            errT.setDaemon(true);
-            errT.start();
+            // Passe rapide (2 Mo / 2 s) : chemin commun.
+            List<String> fastOpts = List.of("-rw_timeout", "15000000", "-probesize", "2000000",
+                    "-analyzeduration", "2000000", "-fflags", "nobuffer");
+            List<String> slowOpts = List.of("-rw_timeout", "15000000");
+            Path errFile = AUDIO_DIR.resolve(job.id + ".ffmpeg.err");
+            final String ffInput = inputUrl; // capture lambda (effectively final)
+            java.util.function.Function<List<String>, Process> launch = (opts) -> {
+                try {
+                    List<String> full = new ArrayList<>(baseOpts);
+                    full.addAll(opts);
+                    full.addAll(List.of("-i", ffInput));
+                    full.addAll(List.of("-map", "0:a:0", "-vn", "-c:a", "copy", "-f", "adts", tmp.toString()));
+                    ProcessBuilder pb2 = new ProcessBuilder(full);
+                    pb2.redirectErrorStream(false);
+                    pb2.redirectError(errFile.toFile());
+                    return pb2.start();
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            };
+            Process p = launch.apply(fastOpts);
             long t0 = System.currentTimeMillis();
             boolean finished = p.waitFor(MAX_WALL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
             job.elapsedMs = System.currentTimeMillis() - t0;
-            if (!finished) {
-                p.destroyForcibly();
-                job.status = "error";
-                job.error = "délai dépassé (" + (MAX_WALL_MS / 60000) + " min)";
+            boolean fastFailed = !finished || p.exitValue() != 0
+                    || !Files.isRegularFile(tmp) || Files.size(tmp) == 0;
+            if (!finished) p.destroyForcibly();
+            if (fastFailed) {
+                // Repli analyse complète (défauts ffmpeg) : le TS muxé à l'audio
+                // tardive a besoin de toute la durée d'analyse pour l'ADTS.
+                System.out.println("[audio] " + hostOf(url)
+                        + " : analyse rapide insuffisante (exit " + (finished ? String.valueOf(p.exitValue()) : "timeout")
+                        + ") — nouvelle tentative avec l'analyse complète");
                 Files.deleteIfExists(tmp);
-                return;
+                p = launch.apply(slowOpts);
+                t0 = System.currentTimeMillis();
+                finished = p.waitFor(MAX_WALL_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                job.elapsedMs = System.currentTimeMillis() - t0;
+                if (!finished) p.destroyForcibly();
             }
             if (p.exitValue() != 0 || !Files.isRegularFile(tmp) || Files.size(tmp) == 0) {
                 job.status = "error";
+                String stderr = "";
+                try { stderr = Files.readString(errFile, java.nio.charset.StandardCharsets.UTF_8); } catch (IOException ignored) {}
+                Files.deleteIfExists(errFile);
                 job.error = "ffmpeg " + p.exitValue() + " : "
-                        + err.toString().replaceAll("\n", " ").substring(0, Math.min(err.length(), 220));
+                        + stderr.replaceAll("\n", " ").substring(0, Math.min(stderr.length(), 220));
                 Files.deleteIfExists(tmp);
                 return;
             }
