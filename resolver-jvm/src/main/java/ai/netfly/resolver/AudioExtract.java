@@ -110,6 +110,14 @@ final class AudioExtract {
                 localPlaylist = null;
             }
             List<String> cmd = new ArrayList<>();
+            // P0-5 (mission régression 19/12) — LE SON DOIT PARTIR < 5 s. Les
+            // défauts ffmpeg analysent l'entrée jusqu'à 5 Mo / 5 s avant
+            // d'écrire le PREMIER octet de sortie : sur un HLS lent, c'était
+            // TOUTE la latence mesurée en E2E prod (6-10 s avant le son). La
+            // copie audio (-c:a copy) n'a pas besoin d'une analyse profonde :
+            // probesize 1 Mo + analyzeduration 0,5 s + nobuffer font partir
+            // les premiers octets ADTS en ~1-2 s. rw_timeout borne les flux
+            // qui s'ouvrent puis se figent (sinon job « running » éternel).
             if (localPlaylist != null) {
                 // Manifeste local : autoriser les requêtes https enfants (les
                 // segments signés) ; -user_agent / -referer n'existent que pour
@@ -117,11 +125,19 @@ final class AudioExtract {
                 cmd.addAll(List.of(
                         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
                         "-protocol_whitelist", "file,https,tls,tcp",
+                        "-rw_timeout", "15000000",
+                        "-probesize", "1000000",
+                        "-analyzeduration", "500000",
+                        "-fflags", "nobuffer",
                         "-i", inputUrl));
             } else {
                 cmd.addAll(List.of(
                         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
                         "-user_agent", FETCH_UA,
+                        "-rw_timeout", "15000000",
+                        "-probesize", "1000000",
+                        "-analyzeduration", "500000",
+                        "-fflags", "nobuffer",
                         "-i", inputUrl));
                 if (referer != null && referer.startsWith("http")) cmd.addAll(List.of("-referer", referer));
             }
