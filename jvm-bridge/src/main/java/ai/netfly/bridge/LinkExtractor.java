@@ -116,7 +116,18 @@ public final class LinkExtractor {
         // l'iframe n'est un repli que si TOUS les extracteurs ont échoué.
         if (sources.isEmpty() && dataUrl != null && dataUrl.startsWith("http")) {
             try {
-                Map<String, Object> disc = pageDiscovery(dataUrl);
+                // P0-REG (mission 19/12) : les plugins (FrenchStream, Wiflix,
+                // Coflix…) encodent l'épisode sous la forme
+                // « https://site/serie|ep=2 » — la partie après le tube est le
+                // numéro d'épisode, PAS une URL. pageDiscovery() faisait
+                // URI.create() sur la chaîne brute : « Illegal character in
+                // path at index N » (mesuré réel, preuve curl /plugin-links
+                // 19/12) et le repli découvreur d'hébergeurs mourait avant de
+                // chercher les iframes de la page épisode. On découvre la page
+                // à partir de la partie URL seule.
+                String pageUrl = dataUrl.split("\\|")[0];
+                Map<String, Object> disc = pageDiscovery(pageUrl);
+                out.put("pageDiscoveryData", dataUrl);
                 out.put("pageDiscovery", disc.get("summary"));
                 out.put("pageAttempts", disc.get("attempts"));
                 @SuppressWarnings("unchecked")
