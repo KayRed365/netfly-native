@@ -350,7 +350,7 @@ pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<DownloadEntry>,
 /// (aucune corbeille, aucun export — mission Feature B).
 #[tauri::command]
 pub async fn downloads_delete(app: tauri::AppHandle, name: String) -> Result<bool, String> {
-    if name.contains('..') || name.contains('/') || name.contains('\\') {
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
         return Err("nom de fichier invalide".into());
     }
     let data_dir = app
