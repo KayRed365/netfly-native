@@ -230,6 +230,8 @@ pub fn run() {
             jvm_bridge::jvm_extract_url,
             torrent::torrent_add,
             torrent::torrent_stream_url,
+            torrent::downloads_list,
+            torrent::downloads_delete,
             player::mpv_play,
             player::play_with_audio,
             player::probe_audio_tracks,

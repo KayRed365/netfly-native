@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, ManagedTorrent, Session, SessionOptions};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
@@ -51,16 +51,18 @@ pub struct TorrentLaunch {
 
 async fn ensure_engine(
     torrents: &Arc<AsyncMutex<Option<TorrentEngine>>>,
+    download_dir: &PathBuf,
 ) -> Result<(Arc<Session>, PathBuf, u16, Handles), String> {
     let mut guard = torrents.lock().await;
     if let Some(e) = guard.as_ref() {
         return Ok((e.session.clone(), e.download_dir.clone(), e.port, e.handles.clone()));
     }
 
-    let download_dir: PathBuf = dirs::download_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Netfly");
-    std::fs::create_dir_all(&download_dir).map_err(|e| e.to_string())?;
+    // Feature B (mission Phase 2) : stockage APP-ONLY —
+    // <AppData>/Netfly/Downloads (Windows) / <filesDir>/Downloads (Android),
+    // jamais le dossier Téléchargements système ni la galerie.
+    std::fs::create_dir_all(download_dir).map_err(|e| e.to_string())?;
+    let download_dir: PathBuf = download_dir.to_path_buf();
 
     let session = Session::new_with_opts(download_dir.clone(), SessionOptions::default())
         .await
@@ -84,8 +86,17 @@ async fn ensure_engine(
 }
 
 #[tauri::command]
-pub async fn torrent_add(state: State<'_, AppState>, source: String) -> Result<TorrentLaunch, String> {
-    let (session, download_dir, port, handles) = ensure_engine(&state.torrents).await?;
+pub async fn torrent_add(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<TorrentLaunch, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))?;
+    let downloads = data_dir.join("Downloads");
+    let (session, download_dir, port, handles) = ensure_engine(&state.torrents, &downloads).await?;
 
     let add = if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
         AddTorrent::from_url(source.clone())
@@ -284,4 +295,73 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
         remaining -= n as u64;
     }
     Ok(())
+}
+
+/// Feature B (mission Phase 2) : liste des téléchargements app-only.
+/// Un SEUL dossier : <AppData>/Netfly/Downloads — invisible de la galerie
+/// système, aucun export, aucune partage. Le nom de fichier EST le titre
+/// (le moteur librqbit écrit le fichier principal du torrent).
+#[derive(Debug, Serialize)]
+pub struct DownloadEntry {
+    pub name: String,
+    pub size_bytes: u64,
+    pub path: String,
+    pub added_ms: i64,
+}
+
+#[tauri::command]
+pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<DownloadEntry>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))?;
+    let dir = data_dir.join("Downloads");
+    let mut out: Vec<DownloadEntry> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let added_ms = meta
+                .created()
+                .or_else(|_| meta.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            out.push(DownloadEntry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                size_bytes: meta.len(),
+                path: path.to_string_lossy().to_string(),
+                added_ms,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.added_ms.cmp(&a.added_ms));
+    Ok(out)
+}
+
+/// Suppression DÉFINITIVE : le fichier et l'entrée disparaissent du disque
+/// (aucune corbeille, aucun export — mission Feature B).
+#[tauri::command]
+pub async fn downloads_delete(app: tauri::AppHandle, name: String) -> Result<bool, String> {
+    if name.contains('..') || name.contains('/') || name.contains('\\') {
+        return Err("nom de fichier invalide".into());
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))?;
+    let path = data_dir.join("Downloads").join(&name);
+    if !path.exists() {
+        return Ok(false);
+    }
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    log::info!("download supprimé (app-only) : {}", path.display());
+    Ok(true)
 }
