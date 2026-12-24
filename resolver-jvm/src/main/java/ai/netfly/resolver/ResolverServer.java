@@ -44,6 +44,17 @@ public final class ResolverServer {
     private static final AtomicInteger IN_FLIGHT = new AtomicInteger();
 
     public static void main(String[] args) throws Exception {
+        // Phase 3.5 (Bloc 0) — bruit OkHttp coupé : les plugins .cs3 appellent
+        // app.get() sans fermer le body (« A connection to https://zagziv.com/
+        // was leaked » répétés) — code de plugin NON modifiable (bytecode
+        // compilé). La vraie mitigation est ailleurs : budgets durs par
+        // requête (PluginRoutes.runBudgeted), sérialisation du registre,
+        // plafond de sessions (PluginLoader) et garde de concurrence. Le
+        // logger reste actif à FINE pour un diagnostic ponctuel.
+        try {
+            java.util.logging.Logger.getLogger("okhttp3.OkHttpClient").setLevel(java.util.logging.Level.OFF);
+            java.util.logging.Logger.getLogger("okhttp3.internal.platform.Platform").setLevel(java.util.logging.Level.OFF);
+        } catch (Throwable ignored) { /* jamais bloquant */ }
         int registrySize = ExtractorChain.registry().size();
         System.out.println("[resolver] registre library-jvm chargé : " + registrySize + " extracteurs");
         HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 128);
@@ -70,6 +81,13 @@ public final class ResolverServer {
             o.addProperty("extractors", registrySize);
             o.addProperty("inFlight", IN_FLIGHT.get());
             o.addProperty("maxConcurrent", MAX_CONCURRENT);
+            // Phase 3.5 (Bloc 0) — observabilité mémoire : l'OOM du 24/12 était
+            // silencieux (SIGKILL) ; ces compteurs permettent de suivre la
+            // pression heap/metaspace depuis l'extérieur (preuve E2E).
+            Runtime rt = Runtime.getRuntime();
+            o.addProperty("heapUsedMb", (rt.totalMemory() - rt.freeMemory()) / 1048576);
+            o.addProperty("heapMaxMb", rt.maxMemory() / 1048576);
+            o.addProperty("pluginsSessions", PluginLoader.sessionsSize());
             send(ex, 200, GsonHolder.json(o));
             return;
         }

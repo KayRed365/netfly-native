@@ -23,6 +23,10 @@ import java.util.zip.ZipFile;
 public final class PluginLoader {
 
     private static final Map<String, Entry> SESSIONS = new ConcurrentHashMap<>();
+    /** Phase 3.5 (Bloc 0) — plafond de sessions dex2jvm simultanées (LRU). */
+    private static final int SESSIONS_MAX = Integer.getInteger("netfly.plugin.sessions.max", 24);
+    /** Phase 3.5 — observabilité : nombre de sessions dex2jvm ouvertes. */
+    public static int sessionsSize() { return SESSIONS.size(); }
     private static final Gson GSON = new Gson();
     private static final Pattern SECONDARY_DEX = Pattern.compile("classes[0-9]+\\.dex");
     private static final ClassLoader PARENT_LOADER = PluginLoader.class.getClassLoader();
@@ -142,6 +146,18 @@ public final class PluginLoader {
         catch (IOException e) { throw new PluginException("FILE_NOT_FOUND", ".cs3 not found: " + cs3Path, null); }
         Entry existing = SESSIONS.get(cs3Path);
         if (existing != null && existing.mtime() == mtime) return existing;
+        // Phase 3.5 (Bloc 0) — GARDE-FOU mémoire : chaque session (DexConverter
+        // + ClassLoader + classes converties) est lourde ; un dépôt de dizaines
+        // de plugins évinçait la JVM (OOM réel 24/12 07:55). Plafond LRU 24 :
+        // la session la plus ancienne est évacuée avant d'en ouvrir une nouvelle.
+        if (!SESSIONS.containsKey(cs3Path) && SESSIONS.size() >= SESSIONS_MAX) {
+            String oldest = null;
+            long oldestM = Long.MAX_VALUE;
+            for (Map.Entry<String, Entry> e : SESSIONS.entrySet()) {
+                if (e.getValue().mtime() < oldestM) { oldestM = e.getValue().mtime(); oldest = e.getKey(); }
+            }
+            if (oldest != null) SESSIONS.remove(oldest);
+        }
         byte[][] dexes = extractDex(p);
         DexConverter.Session session = DexConverter.open(dexes);
         Thread t = new Thread(session::prepare, "dex2jvm-prepare"); t.setDaemon(true); t.start();

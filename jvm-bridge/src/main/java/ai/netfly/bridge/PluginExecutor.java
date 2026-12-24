@@ -19,6 +19,47 @@ import java.util.Map;
 public final class PluginExecutor {
     private PluginExecutor() {}
 
+    /** Phase 3.5 (Bloc 0) — VERROU du registre global : loadPlugin enregistre
+     *  les providers de la session dans le registre STATIC APIHolder, qui
+     *  grossissait à chaque /plugin/search (OOM réel 24/12 07:55 : le
+     *  processus est mort silencieusement après des heures de chargements
+     *  répétés « Adding Anilight » ×N). Les routes /plugin/* s'exécutent
+     *  désormais SOUS ce verrou et le nettoyent en finally. */
+    public static final Object REGISTRY_LOCK = new Object();
+
+    /** Taille courante du registre global (pour un diff avant/après). */
+    public static int providerRegistrySize() {
+        return providers().size();
+    }
+
+    /** Phase 3.5 (Bloc 0) — retire du registre global tout ce qui a été ajouté
+     *  depuis la taille `before`. Sans lui, chaque /plugin/search laissait les
+     *  providers du plugin enregistrés À VIE (instances + classloaders épinglés
+     *  → heap + Metaspace). Réflexion CIBLÉE sur le champ Kotlin
+     *  « allProviders » de l'objet APIHolder — aucun autre champ n'est touché
+     *  (tronquer une collection sans rapport corromprait la librairie). Si la
+     *  lib ne l'expose plus, le nettoyage est passé (les bornes
+     *  temps/concurrence restent en place — jamais de crash). */
+    public static void unregisterSince(int before) {
+        if (before < 0) return;
+        try {
+            Object holder = APIHolder.class.getDeclaredField("INSTANCE").get(null);
+            Field f = null;
+            for (Field cand : holder.getClass().getDeclaredFields()) {
+                if ("allProviders".equals(cand.getName())) { f = cand; break; }
+            }
+            if (f == null) return;
+            f.setAccessible(true);
+            Object val = f.get(holder);
+            if (val instanceof java.util.List<?> l) {
+                while (l.size() > before) l.remove(l.size() - 1);
+            }
+        } catch (Throwable ignored) {
+            // Champ absent / liste immuable : on ne compromet JAMAIS la requête
+            // pour un nettoyage best-effort.
+        }
+    }
+
     /** Invoke the plugin's own load(...) first; inherited no-arg load() is a fallback. */
     private static String invokeLoad(Class<?> cls, Object instance) throws Throwable {
         for (Method m : cls.getDeclaredMethods()) {
