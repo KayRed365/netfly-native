@@ -37,10 +37,17 @@ impl JvmBridge {
             self.starts_window.clear();
         }
         self.starts_window.push(now);
-        let java=self.java_binary(); let mut child=Command::new(&java).arg("-jar").arg(&self.bridge_jar).current_dir(&self.data_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+        // Commande POSSESSED (pas une référence d'une chaîne d'appels) : la
+        // création par chaîne `Command::new(..).arg(..)` renvoie &mut Command
+        // sur un TEMPORAIRE — liaison impossible hors d'une seule instruction
+        // (E0716/E0596 vus en CI le 26/12).
+        let java = self.java_binary();
+        let mut cmd = Command::new(&java);
+        cmd.arg("-jar").arg(&self.bridge_jar).current_dir(&self.data_dir)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         #[cfg(windows)]
-        { child.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW (P0-5)
-        let child=child.spawn().map_err(|e| format!("could not start JVM bridge ({}): {e}",java.display()))?;
+        { cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW (P0-5)
+        let mut child = cmd.spawn().map_err(|e| format!("could not start JVM bridge ({}): {e}", java.display()))?;
         self.stdin=Some(child.stdin.take().ok_or("JVM bridge stdin unavailable")?); self.stdout=Some(BufReader::new(child.stdout.take().ok_or("JVM bridge stdout unavailable")?)); self.child=Some(child); Ok(())
     }
     async fn reset_process(&mut self) { if let Some(child)=self.child.as_mut(){let _=child.kill().await;} self.child=None;self.stdin=None;self.stdout=None; }
