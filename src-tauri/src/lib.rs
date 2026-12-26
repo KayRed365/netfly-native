@@ -21,6 +21,7 @@
 //!               Windows (signed updater) and Android (APK download from R2
 //!               into the app cache, then the system package installer).
 
+mod downloads_http;
 mod jvm_bridge;
 mod ota;
 mod player;
@@ -234,6 +235,8 @@ pub fn run() {
             torrent::downloads_delete,
             torrent::torrent_files,
             torrent::torrent_update_files,
+            downloads_http::download_start,
+            downloads_http::download_status,
             player::mpv_play,
             player::play_with_audio,
             player::probe_audio_tracks,
