@@ -19,6 +19,9 @@ use std::process::{Command, Stdio};
 /// `CREATE_NO_WINDOW` (0x08000000) supprime la console sans toucher au
 /// comportement des GUI (mpv affiche toujours sa fenêtre vidéo).
 #[cfg(windows)]
+use std::os::windows::process::CommandExt; // creation_flags (P0-5)
+
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[cfg(windows)]
