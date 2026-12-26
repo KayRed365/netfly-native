@@ -43,6 +43,8 @@ thiserror = "2"
 # CHANTIER 2 : feature gzip — un manifeste servi compressé était autrefois décodé comme du texte binaire et cassait le parsing.
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2", "charset", "gzip"] }
 dirs = "5"
+# P1-5 (Phase 5.3) : trackers publics pour la session torrent
+url = "2"
 once_cell = "1"
 
 # P2P engine: librqbit (pure Rust BitTorrent client), range streaming.

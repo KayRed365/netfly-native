@@ -232,6 +232,8 @@ pub fn run() {
             torrent::torrent_stream_url,
             torrent::downloads_list,
             torrent::downloads_delete,
+            torrent::torrent_files,
+            torrent::torrent_update_files,
             player::mpv_play,
             player::play_with_audio,
             player::probe_audio_tracks,

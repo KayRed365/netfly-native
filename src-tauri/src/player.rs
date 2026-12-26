@@ -13,6 +13,23 @@
 
 use std::process::{Command, Stdio};
 
+/// Phase 5.3 (P0-5) : chaque `Command::new` d'un binaire console Windows alloue
+/// une NOUVELLE fenêtre terminal — l'utilisateur voyait ces fenêtres s'ouvrir et
+/// se fermer 2 à 10+ fois (ffprobe à chaque sonde, fallback mpv, pont JVM).
+/// `CREATE_NO_WINDOW` (0x08000000) supprime la console sans toucher au
+/// comportement des GUI (mpv affiche toujours sa fenêtre vidéo).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) -> &mut Command {
+    cmd.creation_flags(CREATE_NO_WINDOW)
+}
+#[cfg(not(windows))]
+fn hide_console(cmd: &mut Command) -> &mut Command {
+    cmd
+}
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -114,7 +131,9 @@ fn safe_input(value: &str) -> Result<String, String> {
 }
 
 fn probe_with_ffprobe(video: &str) -> Result<Vec<AudioTrack>, String> {
-    let out = Command::new(resolve_ffprobe_binary())
+    let mut cmd = Command::new(resolve_ffprobe_binary());
+    hide_console(&mut cmd);
+    let out = cmd
         .args([
             "-v",
             "error",
@@ -170,7 +189,9 @@ fn probe_with_ffprobe(video: &str) -> Result<Vec<AudioTrack>, String> {
 /// Fallback when ffprobe is not installed: ask mpv itself (it is required for
 /// playback anyway) to print its `track-list` property as JSON.
 fn probe_with_mpv(video: &str) -> Result<Vec<AudioTrack>, String> {
-    let out = Command::new(resolve_mpv_binary())
+    let mut cmd = Command::new(resolve_mpv_binary());
+    hide_console(&mut cmd);
+    let out = cmd
         .args([
             "--no-config",
             "--vo=null",
@@ -229,6 +250,7 @@ pub fn play_with_audio(req: PlayRequest) -> Result<(), String> {
 
     let video = safe_input(&req.url)?;
     let mut cmd = Command::new(resolve_mpv_binary());
+    hide_console(&mut cmd); // P0-5 : pas de console autour du player mpv
     cmd.arg(&video).arg("--force-window=yes").arg("--hwdec=auto-safe");
 
     if let Some(a) = req.audio_url.as_deref() {

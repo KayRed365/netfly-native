@@ -64,7 +64,36 @@ async fn ensure_engine(
     std::fs::create_dir_all(download_dir).map_err(|e| e.to_string())?;
     let download_dir: PathBuf = download_dir.to_path_buf();
 
-    let session = Session::new_with_opts(download_dir.clone(), SessionOptions::default())
+    // P1-5 (Phase 5.3) — la popup « Pare-feu Windows Defender a bloqué certaines
+    // fonctionnalités de Netfly » venait du LISTENER BitTorrent de librqbit
+    // (par défaut [::]:0, toutes interfaces — Windows propose alors d'autoriser
+    // les connexions entrantes). Fix :
+    //   · listener BT/uTP sur 127.0.0.1 uniquement (loopback ne déclenche
+    //     JAMAIS la popup pare-feu) ;
+    //   · DHT et LSD désactivés (aucun socket entrant public) ;
+    //   · trackers publics statiques pour la découverte de pairs (les magnets
+    //     en embarquent déjà — ceux-ci couvrent les liens nus).
+    // Les connexions SORTANTES (download/stream) restent intactes : le
+    // streaming progressif et le téléchargement fonctionnent comme avant.
+    let mut opts = SessionOptions::default();
+    opts.listen = Some(librqbit::ListenerOptions {
+        listen_addr: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+        ..Default::default()
+    });
+    opts.dht = None;
+    opts.disable_local_service_discovery = true;
+    opts.trackers = [
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://tracker.openbittorrent.com:6969/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "http://tracker.openbittorrent.com:80/announce",
+        "https://tracker.tamersunion.org:443/announce",
+    ]
+    .iter()
+    .filter_map(|u| url::Url::parse(u).ok())
+    .collect();
+    let session = Session::new_with_opts(download_dir.clone(), opts)
         .await
         .map_err(|e| format!("could not start librqbit session: {e:#}"))?;
 
@@ -90,6 +119,10 @@ pub async fn torrent_add(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     source: String,
+    /// P1-4/P1-6 (Phase 5.3) : sélection de fichiers AVANT le téléchargement
+    /// (mix audio VF/VO = un fichier par release, sous-titres intégrés…).
+    /// Vide/null = tout le torrent (comportement historique).
+    file_indices: Option<Vec<usize>>,
 ) -> Result<TorrentLaunch, String> {
     let data_dir = app
         .path()
@@ -106,7 +139,11 @@ pub async fn torrent_add(
     };
 
     let response = session
-        .add_torrent(add, Some(AddTorrentOptions { overwrite: true, ..Default::default() }))
+        .add_torrent(add, Some(AddTorrentOptions {
+            overwrite: true,
+            only_files: file_indices.clone(),
+            ..Default::default()
+        }))
         .await
         .map_err(|e| format!("could not add torrent: {e:#}"))?;
 
@@ -128,6 +165,70 @@ pub async fn torrent_add(
         output_dir: download_dir.to_string_lossy().to_string(),
         already_managed,
     })
+}
+
+/// Un fichier du torrent (sélection `file_idx` côté UI — P1-6).
+#[derive(Debug, Serialize)]
+pub struct TorrentFileInfo {
+    pub index: usize,
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+/// Liste les fichiers d'un torrent ajouté (le lecteur choisit son `file_idx`).
+#[tauri::command]
+pub async fn torrent_files(state: State<'_, AppState>, id: String) -> Result<Vec<TorrentFileInfo>, String> {
+    let guard = state.torrents.lock().await;
+    let engine = guard.as_ref().ok_or("torrent engine not started")?;
+    let handle = engine
+        .handles
+        .lock()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or("unknown torrent id")?;
+    let files = handle
+        .with_metadata(|m| {
+            m.file_infos
+                .iter()
+                .enumerate()
+                .map(|(i, fi)| TorrentFileInfo {
+                    index: i,
+                    name: fi.relative_filename.display().to_string(),
+                    size_bytes: fi.len,
+                })
+                .collect::<Vec<_>>()
+        })
+        .map_err(|e| format!("metadata not ready: {e:#}"))?;
+    Ok(files)
+}
+
+/// P1-4 (Phase 5.3) : remplace la sélection de fichiers d'un torrent DÉJÀ
+/// ajouté — le mix audio (VF/VO = un fichier par release) change sans
+/// re-télécharger ce qui est déjà là. `[]` (vide) = TOUS les fichiers.
+#[tauri::command]
+pub async fn torrent_update_files(state: State<'_, AppState>, id: String, file_indices: Vec<usize>) -> Result<bool, String> {
+    let guard = state.torrents.lock().await;
+    let engine = guard.as_ref().ok_or("torrent engine not started")?;
+    let handle = engine
+        .handles
+        .lock()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or("unknown torrent id")?;
+    // [] = tous les fichiers (l'index complet vient des métadonnées).
+    let selected: Vec<usize> = if file_indices.is_empty() {
+        handle
+            .with_metadata(|m| (0..m.file_infos.len()).collect())
+            .map_err(|e| format!("metadata not ready: {e:#}"))?
+    } else {
+        file_indices
+    };
+    let set: std::collections::HashSet<usize> = selected.into_iter().collect();
+    engine.session.update_only_files(&handle, &set).await
+        .map(|_| true)
+        .map_err(|e| format!("update files: {e:#}"))
 }
 
 /// URL served by the local Range server. Errors if the engine is not started.
@@ -254,8 +355,23 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
         }
     };
     let len: u64 = stream.len();
-    let name = format!("file{file_index}");
+    // P1-6 (Phase 5.3) : le VRAI nom de fichier (métadonnées du torrent) —
+    // l'ancien code servait tout en « application/octet-stream » (nom
+    // fictif « file0 ») : MIME faux, scrubbing hasardeux dans certains
+    // lecteurs, et aucun nom lisible pour la télémétrie.
+    let name = {
+        let via_meta = handle
+            .with_metadata(|m| {
+                m.file_infos
+                    .get(file_index)
+                    .map(|fi| fi.relative_filename.display().to_string())
+            })
+            .ok()
+            .flatten();
+        via_meta.unwrap_or_else(|| format!("file{file_index}"))
+    };
     let mime = mime_for(&name);
+    let disp_name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string();
 
     let (start, end, partial) = match range_header.as_deref().and_then(|r| parse_range(r, len)) {
         Some((s, e)) => (s, e, true),
@@ -270,13 +386,17 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
     };
     let count = if len == 0 { 0 } else { end - start + 1 };
 
+    let disp = disp_name
+        .replace('\r', "")
+        .replace('\n', "")
+        .replace('"', "");
     let head = if partial {
         format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {count}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {count}\r\nContent-Disposition: inline; filename=\"{disp}\"\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nConnection: close\r\n\r\n"
         )
     } else {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {count}\r\nContent-Disposition: inline; filename=\"{disp}\"\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length\r\nConnection: close\r\n\r\n"
         )
     };
     sock.write_all(head.as_bytes()).await?;

@@ -13,18 +13,34 @@ pub struct BridgeResponse<T = Value> { pub ok: bool, #[serde(default)] pub id: O
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BridgeError { pub code: String, pub message: String, #[serde(default)] pub details: Option<String> }
 
-pub struct JvmBridge { data_dir: PathBuf, bridge_jar: PathBuf, bundled_jre: Option<PathBuf>, child: Option<Child>, stdin: Option<ChildStdin>, stdout: Option<BufReader<ChildStdout>> }
+pub struct JvmBridge { data_dir: PathBuf, bridge_jar: PathBuf, bundled_jre: Option<PathBuf>, child: Option<Child>, stdin: Option<ChildStdin>, stdout: Option<BufReader<ChildStdout>>,
+    /// Phase 5.3 (P0-5) : bornage des respawn — un crash en boucle du JVM
+    /// engendrait respawn sur respawn (fenêtre console à chaque fois avant le
+    /// fix CREATE_NO_WINDOW, et un boot JVM = CPU saturé, ce qui affamait le
+    /// renderer WebView → vidéo 2 fps constatée). 3 boots en 60 s => pause 30 s.
+    starts_window: Vec<std::time::Instant> }
 impl JvmBridge {
     pub fn new(app: &AppHandle, data_dir: PathBuf) -> Self {
         let bridge_jar = app.path().resolve("resources/jvm-bridge.jar", tauri::path::BaseDirectory::Resource).unwrap_or_else(|_| data_dir.join("jvm-bridge.jar"));
         let bundled_jre = app.path().resolve("resources/jre", tauri::path::BaseDirectory::Resource).ok().filter(|path| path.exists());
-        Self { data_dir, bridge_jar, bundled_jre, child: None, stdin: None, stdout: None }
+        Self { data_dir, bridge_jar, bundled_jre, child: None, stdin: None, stdout: None, starts_window: Vec::new() }
     }
     fn java_binary(&self) -> PathBuf { if let Some(jre) = &self.bundled_jre { let candidate = jre.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }); if candidate.exists() { return candidate; } } PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }) }
     async fn ensure_started(&mut self) -> Result<(), String> {
         if let Some(child) = self.child.as_mut() { match child.try_wait() { Ok(None) => return Ok(()), Ok(Some(status)) => log::warn!("pont JVM terminé ({status}); redémarrage"), Err(error) => log::warn!("état du pont JVM illisible ({error}); redémarrage") } self.child=None; self.stdin=None; self.stdout=None; }
         if !self.bridge_jar.exists() { return Err(format!("jvm-bridge.jar not found at {}", self.bridge_jar.display())); }
-        let java=self.java_binary(); let mut child=Command::new(&java).arg("-jar").arg(&self.bridge_jar).current_dir(&self.data_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true).spawn().map_err(|e| format!("could not start JVM bridge ({}): {e}",java.display()))?;
+        let now = std::time::Instant::now();
+        self.starts_window.retain(|t| now.duration_since(*t).as_secs() < 60);
+        if self.starts_window.len() >= 3 {
+            log::warn!("pont JVM : 3 démarrages en 60 s — pause 30 s avant le prochain respawn");
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            self.starts_window.clear();
+        }
+        self.starts_window.push(now);
+        let java=self.java_binary(); let mut child=Command::new(&java).arg("-jar").arg(&self.bridge_jar).current_dir(&self.data_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
+        #[cfg(windows)]
+        { child.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW (P0-5)
+        let child=child.spawn().map_err(|e| format!("could not start JVM bridge ({}): {e}",java.display()))?;
         self.stdin=Some(child.stdin.take().ok_or("JVM bridge stdin unavailable")?); self.stdout=Some(BufReader::new(child.stdout.take().ok_or("JVM bridge stdout unavailable")?)); self.child=Some(child); Ok(())
     }
     async fn reset_process(&mut self) { if let Some(child)=self.child.as_mut(){let _=child.kill().await;} self.child=None;self.stdin=None;self.stdout=None; }
