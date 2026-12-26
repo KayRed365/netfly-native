@@ -99,7 +99,7 @@ jobs:
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         shell: bash
         run: |
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));c.bundle.createUpdaterArtifacts=true;const r=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const e=[];if(r)e.push(r+'/latest.json');e.push('https://github.com/KayRed365/netfly-native/releases/download/native-latest/latest.json');c.plugins=c.plugins||{};c.plugins.updater={pubkey:process.env.TAURI_UPDATER_PUBKEY||'',endpoints:e};fs.writeFileSync(p,JSON.stringify(c,null,2))" 2>&1 | tee -a exe.log
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));c.bundle.createUpdaterArtifacts=true;const r=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const e=[];e.push('https://github.com/KayRed365/netfly-native/releases/download/native-latest/latest.json');if(r)e.push(r+'/latest.json');c.plugins=c.plugins||{};c.plugins.updater={pubkey:process.env.TAURI_UPDATER_PUBKEY||'',endpoints:e};fs.writeFileSync(p,JSON.stringify(c,null,2))" 2>&1 | tee -a exe.log
 
       - name: Build Tauri app
         shell: bash
