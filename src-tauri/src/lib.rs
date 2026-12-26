@@ -82,6 +82,24 @@ fn native_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+/// P57 P1-3 (26/12) — PURGE DU CACHE WEBVIEW.
+/// Le cache WebView2 (AppData\Roaming\ai.netfly.app\EBWebView : cache HTTP,
+/// Cache Storage, IndexedDB) grandissait sans limite — 5,88 Go signalés.
+/// La couche web mesure la taille (navigator.storage.estimate) via
+/// src/lib/app-cache.ts, garde 500 Mo au boot et propose « Vider le cache »
+/// dans Paramètres ; les deux appellent cette commande pour vider le cache
+/// DISQUE du shell (au-delà de ce que le web peut atteindre).
+/// Les données utilisateur (localStorage profils, IndexedDB avatars/torrents
+/// téléchargés) sont préservées : seuls les caches HTTP/Storage sont vidés.
+#[tauri::command]
+fn purge_cache(app: tauri::AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "fenêtre principale absente".to_string())?;
+    win.clear_all_browsing_data()
+        .map_err(|e| format!("purge cache : {e}"))
+}
+
 fn install_crash_log() {
     std::panic::set_hook(Box::new(|info| {
         let path = std::env::temp_dir().join("netfly-crash.log");
@@ -215,6 +233,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             native_platform,
             native_version,
+            purge_cache,
             devtools_open,
             ota::native_check_update,
             ota::native_install_update,
