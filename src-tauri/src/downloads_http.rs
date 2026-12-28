@@ -176,7 +176,7 @@ async fn finish_download(key: &str, outcome: Outcome, reg: Registry, cleanup_on_
     if failed && cleanup_on_fail {
         // Un fichier en échec nette ne traîne pas (l'utilisateur re-télécharge ;
         // un fichier PARTIEL en pause reste sur le disque et reste lisible).
-        let path = resume_map().lock().await.get(key).map(|i| i.path.clone());
+        let path = { let rm_arc = resume_map(); let rm = rm_arc.lock().await; rm.get(key).map(|i| i.path.clone()) };
         if let Some(path) = path {
             let _ = tokio::fs::remove_file(&path).await;
         }
@@ -390,7 +390,8 @@ async fn run_download(
     };
     // Mémoire de reprise (pour download_resume) — point d'arrêt à jour.
     {
-        let mut rm = resume_map().lock().await;
+        let rm_arc = resume_map();
+        let mut rm = rm_arc.lock().await;
         if let Some(info) = rm.get_mut(&key) {
             info.bytes = match &verified {
                 Outcome::Paused { written, .. } => *written,
@@ -415,7 +416,8 @@ pub async fn download_status(name: String) -> Result<Option<HttpDownloadStatus>,
 #[tauri::command]
 pub async fn download_pause(name: String) -> Result<bool, String> {
     let ctl = {
-        let map = controls().lock().await;
+        let ctl_arc = controls();
+        let map = ctl_arc.lock().await;
         map.get(&name).cloned()
     };
     let Some(ctl) = ctl else { return Ok(false) };
@@ -446,10 +448,12 @@ pub async fn download_resume(
         .map_err(|e| format!("app data dir: {e}"))?;
     let dir = data_dir.join("Downloads");
     let (info, status, ctl) = {
-        let rm = resume_map().lock().await;
+        let rm_arc = resume_map();
+        let rm = rm_arc.lock().await;
         let reg = registry();
         let map = reg.lock().await;
-        let ctls = controls().lock().await;
+        let ctl_arc2 = controls();
+        let ctls = ctl_arc2.lock().await;
         let st = map.get(&name).cloned();
         match (rm.get(&name).cloned(), st) {
             (Some(i), Some(s)) => (i, s, ctls.get(&name).cloned()),
@@ -773,7 +777,8 @@ async fn run_hls_download_resumed(
         if ctl.load(std::sync::atomic::Ordering::Relaxed) {
             // Pause : le nombre de segments écrits est mémorisé pour la reprise.
             {
-                let mut rm = resume_map().lock().await;
+                let rm_arc = resume_map();
+        let mut rm = rm_arc.lock().await;
                 if let Some(info) = rm.get_mut(&key) {
                     info.segments_done = done_segments;
                 }
@@ -823,7 +828,8 @@ async fn run_hls_download_resumed(
 
     // Mémoire de reprise : segments écrits (HLS) — pour download_resume.
     {
-        let mut rm = resume_map().lock().await;
+        let rm_arc = resume_map();
+        let mut rm = rm_arc.lock().await;
         if let Some(info) = rm.get_mut(&key) {
             info.segments_done = done_segments;
         }
