@@ -304,6 +304,135 @@ pub async fn torrent_stream_url(state: State<'_, AppState>, id: String, file_ind
 }
 
 /* ------------------------------------------------------------------ */
+/* P0-2 (Phase 5.11) — statut, pause, reprise                          */
+/*                                                                      */
+/* La page Téléchargements montrait une barre indéterminée éternelle :  */
+/* aucune commande ne savait dire OÙ en était un torrent. Trois         */
+/* commandes comblent le trou (librqbit 9.1 : Session::pause/unpause     */
+/* + ManagedTorrentHandle::stats()) :                                   */
+/*   · torrent_status  → % réel, octets, vitesse, ETA, état (paused…)   */
+/*   · torrent_pause   → librqbit pause() (l'état est inscrit dans      */
+/*                       my-torrents.json pour survivre au redémarrage) */
+/*   · torrent_resume  → librqbit unpause()                             */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Serialize)]
+pub struct TorrentStatus {
+    pub id: String,
+    /// live | paused | initializing | error | unknown (moteur non démarré)
+    pub state: String,
+    pub paused: bool,
+    /// 0.0-100.0 — pourcentage RÉEL (progress_bytes / total_bytes).
+    pub progress_pct: f32,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    /// Vitesse de téléchargement instantanée (octets/s) — 0 si live absent.
+    pub download_speed_bps: u64,
+    /// Secondes restantes estimées par librqbit (None = inconnu / terminé).
+    pub eta_seconds: Option<u64>,
+    pub finished: bool,
+    pub error: Option<String>,
+}
+
+fn stats_to_status(id: &str, stats: librqbit::TorrentStats) -> TorrentStatus {
+    use librqbit::TorrentStatsState;
+    let (state_name, paused) = match stats.state {
+        TorrentStatsState::Initializing { paused } => ("initializing", paused),
+        TorrentStatsState::Live => ("live", false),
+        TorrentStatsState::Paused => ("paused", true),
+        TorrentStatsState::Error => ("error", false),
+    };
+    let pct = if stats.total_bytes > 0 {
+        ((stats.progress_bytes as f64 / stats.total_bytes as f64) * 100.0).min(100.0) as f32
+    } else { 0.0 };
+    let live = stats.live.as_ref();
+    TorrentStatus {
+        id: id.to_string(),
+        state: state_name.to_string(),
+        paused,
+        progress_pct: pct,
+        downloaded_bytes: stats.progress_bytes,
+        total_bytes: stats.total_bytes,
+        download_speed_bps: live.map(|l| l.download_speed.as_bytes()).unwrap_or(0),
+        eta_seconds: live.and_then(|l| l.time_remaining.as_ref().map(|d| d.0.as_secs())),
+        finished: stats.finished,
+        error: stats.error.clone(),
+    }
+}
+
+/// Progression RÉELLE d'un torrent (% + vitesse + ETA). `None` si le moteur
+/// n'a pas démarré ou si l'id est inconnu (ex. après redémarrage de l'app —
+/// la session librqbit ne reprend les torrents qu'au prochain torrent_add).
+#[tauri::command]
+pub async fn torrent_status(state: State<'_, AppState>, id: String) -> Result<Option<TorrentStatus>, String> {
+    let guard = state.torrents.lock().await;
+    let Some(engine) = guard.as_ref() else { return Ok(None); };
+    let Some(handle) = engine.handles.lock().await.get(&id).cloned() else { return Ok(None); };
+    Ok(Some(stats_to_status(&id, handle.stats())))
+}
+
+/// Met à jour le statut persisté (my-torrents.json) pour refléter pause/reprise.
+fn set_my_torrent_status(data_dir: &std::path::Path, id: &str, status: &str) {
+    let mut map = read_my_torrents(data_dir);
+    if let Some(entry) = map.get_mut(id) {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.insert("status".into(), serde_json::Value::String(status.to_string()));
+            if let Ok(s) = serde_json::to_string_pretty(&map) {
+                let _ = std::fs::write(my_torrents_path(data_dir), s);
+            }
+        }
+    }
+}
+
+/// Pause un torrent actif (les octets écrits restent sur le disque ; la
+/// lecture du fichier partiel continue de fonctionner en Range 206).
+#[tauri::command]
+pub async fn torrent_pause(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
+    let guard = state.torrents.lock().await;
+    let engine = guard.as_ref().ok_or("torrent engine not started")?;
+    let handle = engine
+        .handles
+        .lock()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or("unknown torrent id")?;
+    engine.session.pause(&handle).await.map_err(|e| format!("pause: {e:#}"))?;
+    set_my_torrent_status(&data_dir, &id, "paused");
+    log::info!("torrent {id} : pause demandée");
+    Ok(true)
+}
+
+/// Reprend un torrent en pause.
+#[tauri::command]
+pub async fn torrent_resume(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
+    let guard = state.torrents.lock().await;
+    let engine = guard.as_ref().ok_or("torrent engine not started")?;
+    let handle = engine
+        .handles
+        .lock()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or("unknown torrent id")?;
+    engine.session.unpause(&handle).await.map_err(|e| format!("resume: {e:#}"))?;
+    set_my_torrent_status(&data_dir, &id, "downloading");
+    log::info!("torrent {id} : reprise");
+    Ok(true)
+}
+
+
+/* ------------------------------------------------------------------ */
 /* Minimal HTTP/1.1 Range server                                       */
 /* ------------------------------------------------------------------ */
 
