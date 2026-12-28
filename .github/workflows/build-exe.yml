@@ -103,7 +103,12 @@ jobs:
             # c'est la preuve CI de la cause racine et de la validité du fix.
             echo "=== STEP: verbatim-path probe (documenting the \\?\\ root cause, P5.12) ==="
             CANON="src-tauri/resources/jvm-bridge.jar"
-            ABS="$(cd "$(dirname "$CANON")" && pwd -W 2>/dev/null || cd "$(dirname "$CANON")" && pwd)/$(basename "$CANON")"
+            # Précédence bash : `A && pwd -W || cd && pwd` exécutait TOUJOURS le
+            # second pwd (D:/... ET /d/... concaténés par un \n) — run 52308904358.
+            # Séquencement explicite : le chemin Windows d'abord, échec = repli.
+            DIR_W="$(cd "$(dirname "$CANON")" && pwd -W 2>/dev/null)" || DIR_W=""
+            if [ -z "$DIR_W" ]; then DIR_W="$(cd "$(dirname "$CANON")" && pwd)"; fi
+            ABS="${DIR_W}/$(basename "$CANON")"
             VERBATIM="\\\\?\\${ABS//\//\\}"
             echo "probe classpath verbatim: $VERBATIM"
             if printf '%s\n' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -cp "$VERBATIM" ai.netfly.bridge.NetflyBridge >/dev/null 2>"$PWD/verbatim-cnfe.txt"; then
