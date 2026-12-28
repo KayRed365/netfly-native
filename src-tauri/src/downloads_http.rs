@@ -63,7 +63,7 @@ fn registry() -> Registry {
     REG.get_or_init(|| Arc::new(AsyncMutex::new(HashMap::new()))).clone()
 }
 
-type Controls = Arc<AsyncMutex<HashMap<String, Arc<std::sync::AtomicBool>>>>;
+type Controls = Arc<AsyncMutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>;
 
 /// P5.12 : drapeau de pause par téléchargement (lu par la tâche d'écriture à
 /// chaque chunk ; set par `download_pause`).
@@ -231,7 +231,7 @@ pub async fn download_start(
     };
     let reg = registry();
     reg.lock().await.insert(status.name.clone(), status.clone());
-    let ctl = Arc::new(std::sync::AtomicBool::new(false));
+    let ctl = Arc::new(std::sync::atomic::AtomicBool::new(false));
     controls().lock().await.insert(status.name.clone(), ctl.clone());
     resume_map().lock().await.insert(
         status.name.clone(),
@@ -252,7 +252,7 @@ async fn run_download(
     url: String,
     path: PathBuf,
     reg: Registry,
-    ctl: Arc<std::sync::AtomicBool>,
+    ctl: Arc<std::sync::atomic::AtomicBool>,
     key: String,
     start_offset: u64,
     append: bool,
@@ -262,7 +262,7 @@ async fn run_download(
         .build()
     {
         Ok(c) => c,
-        Err(e) => return Outcome::Failed { written: start_offset, error: e },
+        Err(e) => return Outcome::Failed { written: start_offset, error: e.to_string() },
     };
     let mut req = client
         .get(&url)
@@ -679,7 +679,7 @@ pub async fn download_hls_start(
     };
     let reg = registry();
     reg.lock().await.insert(status.name.clone(), status.clone());
-    let ctl = Arc::new(std::sync::AtomicBool::new(false));
+    let ctl = Arc::new(std::sync::atomic::AtomicBool::new(false));
     controls().lock().await.insert(status.name.clone(), ctl.clone());
     resume_map().lock().await.insert(
         status.name.clone(),
@@ -703,7 +703,7 @@ async fn run_hls_download_resumed(
     url: String,
     path: PathBuf,
     reg: Registry,
-    ctl: Arc<std::sync::AtomicBool>,
+    ctl: Arc<std::sync::atomic::AtomicBool>,
     key: String,
     segments_done: usize,
 ) -> Outcome {
