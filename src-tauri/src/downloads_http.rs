@@ -193,3 +193,198 @@ pub async fn download_status(name: String) -> Result<Option<HttpDownloadStatus>,
     let map = reg.lock().await;
     Ok(map.get(&name).cloned())
 }
+
+/* ------------------------------------------------------------------ */
+/* P0-4 (Phase 5.11) — téléchargement HLS (m3u8)                        */
+/*                                                                      */
+/* Le modal Télécharger marquait tout .m3u8 « streaming uniquement » :   */
+/* l'utilisateur exige « télécharger tout, pas que des torrents, aussi   */
+/* tous les flux qu'on possède ». `download_hls_start` fetch le manifeste,*/
+/* choisit la variante la plus haute (BANDWIDTH) si master, puis écrit   */
+/* chaque segment BOUT À BOUT dans un .ts lisible pendant et après       */
+/* (ExoPlayer/mpv lisent .ts nativement ; Range 206 sur le partiel).     */
+/* Progression = segments téléchargés / segments annoncés.               */
+/* ------------------------------------------------------------------ */
+
+fn hls_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Résout une URI de playlist/segment (relative ou absolue) contre la base.
+fn hls_resolve(base: &reqwest::Url, uri: &str) -> Option<reqwest::Url> {
+    base.join(uri.trim()).ok()
+}
+
+/// D'un manifeste (master OU média) renvoie l'URL de la PLAYLIST MÉDIA la
+/// plus haute (master → variante max-BANDWIDTH ; média → telle quelle).
+async fn hls_media_playlist(client: &reqwest::Client, url: reqwest::Url) -> Result<(reqwest::Url, String), String> {
+    let text = client
+        .get(url.clone())
+        .header("Referer", "https://netfly-pwa-temp-production.up.railway.app/")
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("manifeste HLS injoignable: {e}"))?
+        .text()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !text.contains("#EXTM3U") {
+        return Err("le contenu n'est pas un manifeste HLS valide".into());
+    }
+    if text.contains("#EXT-X-STREAM-INF") {
+        let mut best: Option<(u64, String)> = None;
+        let mut pending_bw: u64 = 0;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+                pending_bw = attrs
+                    .split(',')
+                    .find_map(|kv| kv.trim().strip_prefix("BANDWIDTH="))
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+            } else if !line.is_empty() && !line.starts_with('#') && pending_bw > 0 {
+                match best.take() {
+                    Some((bw, uri)) if bw >= pending_bw => best = Some((bw, uri)),
+                    _ => best = Some((pending_bw, line.to_string())),
+                }
+                pending_bw = 0;
+            }
+        }
+        let variant = best.map(|(_, uri)| uri).ok_or("master HLS sans variante exploitable")?;
+        let vurl = hls_resolve(&url, &variant).ok_or("variante HLS invalide")?;
+        return Box::pin(hls_media_playlist(client, vurl)).await;
+    }
+    Ok((url, text))
+}
+
+/// D'une playlist média : la liste ordonnée des URIs de segments.
+fn hls_segments(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+#[tauri::command]
+pub async fn download_hls_start(
+    app: AppHandle,
+    url: String,
+    name: String,
+) -> Result<HttpDownloadStatus, String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("URL de téléchargement HLS invalide".into());
+    }
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))?;
+    let dir = data_dir.join("Downloads");
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("mkdir downloads: {e}"))?;
+
+    // Extension honnête : un HLS segmenté concaténé est un flux TS brut.
+    let file_name = sanitize_name(&name, &url);
+    let mut stem = file_name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(file_name.clone());
+    if stem.is_empty() { stem = "telechargement".into(); }
+    let mut path: PathBuf = dir.join(format!("{stem}.ts"));
+    let mut i = 2u32;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({i}).ts"));
+        i += 1;
+    }
+
+    let status = HttpDownloadStatus {
+        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(format!("{stem}.ts")),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        done: false,
+        error: None,
+    };
+    let reg = registry();
+    reg.lock().await.insert(status.name.clone(), status.clone());
+    let display = path.display().to_string();
+    tokio::spawn(async move {
+        let _ = run_hls_download(url, path, reg).await;
+    });
+
+    log::info!("download HLS démarré (app-only) : → {}", display);
+    Ok(status)
+}
+
+async fn run_hls_download(url: String, path: PathBuf, reg: Registry) -> Result<(), String> {
+    let key = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let client = hls_client()?;
+    let (media_url, playlist) = hls_media_playlist(&client, reqwest::Url::parse(&url).map_err(|e| e.to_string())?).await?;
+    let segments = hls_segments(&playlist);
+    if segments.is_empty() {
+        return Err("playlist HLS sans segment".into());
+    }
+    let total_segments = segments.len();
+    log::info!("HLS : {total_segments} segments détectés pour {}", media_url.as_str());
+
+    let mut file = tokio::fs::File::create(&path).await.map_err(|e| e.to_string())?;
+    let mut written: u64 = 0;
+    let mut done_segments: usize = 0;
+    let mut last_ping = std::time::Instant::now();
+
+    let result: Result<(), String> = async {
+        for seg in &segments {
+            let seg_url = hls_resolve(&media_url, seg).ok_or_else(|| format!("segment invalide: {seg}"))?;
+            let bytes = client
+                .get(seg_url)
+                .header("Referer", "https://netfly-pwa-temp-production.up.railway.app/")
+                .timeout(std::time::Duration::from_secs(60))
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| format!("segment échoué: {e}"))?
+                .bytes()
+                .await
+                .map_err(|e| format!("lecture segment échouée: {e}"))?;
+            file.write_all(&bytes).await.map_err(|e| e.to_string())?;
+            written += bytes.len() as u64;
+            done_segments += 1;
+            if last_ping.elapsed().as_millis() >= 500 {
+                last_ping = std::time::Instant::now();
+                let mut map = reg.lock().await;
+                if let Some(s) = map.get_mut(&key) {
+                    s.downloaded_bytes = written;
+                    // total_bytes = estimation par segment-moyen × total (la
+                    // vraie taille n'est connue qu'en fin de flux HLS).
+                    if done_segments > 0 {
+                        s.total_bytes = (written / done_segments as u64) * total_segments as u64;
+                    }
+                }
+            }
+        }
+        file.flush().await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    .await;
+
+    {
+        let mut map = reg.lock().await;
+        if let Some(s) = map.get_mut(&key) {
+            s.downloaded_bytes = written;
+            if result.is_ok() { s.total_bytes = written; }
+            match &result {
+                Ok(()) => s.done = true,
+                Err(e) => {
+                    s.done = true;
+                    s.error = Some(e.clone());
+                }
+            }
+        }
+    }
+    if let Err(e) = &result {
+        let _ = tokio::fs::remove_file(&path).await;
+        log::warn!("download HLS échoué : {} ({})", key, e);
+    } else {
+        log::info!("download HLS terminé : {} ({} octets, {total_segments} segments)", key, written);
+    }
+    result
+}
