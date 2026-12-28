@@ -35,6 +35,16 @@ Pourquoi ces patchs (logs CI build-apk, runs 49051255626 / 49052461098) :
 
 5. Shim gradlew : le CLI Tauri peut re-rendre les fichiers Gradle entre deux
    invocations — le shim ré-applique les bumps avant chaque invocation.
+
+P5.10 (28/12/2026) :
+6. patch_android_manifest — cleartext LOOPBACK (usesCleartextTraffic +
+   network_security_config.xml limité à 127.0.0.1/localhost) : le moteur
+   torrent librqbit sert http://127.0.0.1:<port>/torrents/… et la WebView
+   Android répondait net::ERR_CLEARTEXT_NOT_PERMITTED (écran noir 0:00/0:00
+   sur les torrents, captures 5.7/5.9).
+7. patch_main_activity — pont presse-papiers NATIF window.NetflyBridge
+   (@JavascriptInterface) : navigator.clipboard.readText() est bloqué
+   SILENCIEUSEMENT par la WebView Android (aucun popup OS).
 """
 
 import glob
@@ -347,16 +357,167 @@ def install_shim():
     print('shim gradlew installé :', gw)
 
 
+def patch_android_manifest():
+    """P5.10 B-1.3 : autorise le cleartext LOOPBACK (127.0.0.1 / localhost).
+
+    Le moteur torrent librqbit sert son flux Range sur
+    http://127.0.0.1:<port>/torrents/<id>/stream/<n> — en HTTP CLAIR. La
+    politique Android par défaut (cleartext interdit depuis API 28) répond
+    net::ERR_CLEARTEXT_NOT_PERMITTED : écran noir 0:00/0:00 sur TOUTES les
+    lectures torrent APK (captures utilisateur 5.7/5.9).
+
+    gen/android est EFFACÉ et régénéré par `tauri android init` à chaque
+    build CI : le patch vit DONC dans ce script (ré-appliqué après init par
+    build-apk/e2e-android, puis à chaque invocation Gradle via le shim
+    --bump-only au cas où le CLI régénérerait le manifeste).
+
+    Portée SÉCURITÉ : cleartext limité au loopback via
+    network_security_config.xml (base-config=false) — aucun domaine public
+    n'est autorisé en clair.
+    """
+    m = os.path.join(GEN_ANDROID, 'app', 'src', 'main', 'AndroidManifest.xml')
+    if not os.path.isfile(m):
+        print('manifest: absent (init pas encore passé)')
+        return
+    with open(m, encoding='utf-8') as fh:
+        s = fh.read()
+    orig = s
+    if 'usesCleartextTraffic' not in s:
+        mtag = re.search(r'<application\b', s)
+        if mtag:
+            s = s[:mtag.end()] + '\n        android:usesCleartextTraffic="true"' + s[mtag.end():]
+            print('manifest: + usesCleartextTraffic="true"')
+    if 'networkSecurityConfig' not in s:
+        mtag = re.search(r'<application\b', s)
+        if mtag:
+            s = s[:mtag.end()] + '\n        android:networkSecurityConfig="@xml/network_security_config"' + s[mtag.end():]
+            print('manifest: + networkSecurityConfig="@xml/network_security_config"')
+    res_xml = os.path.join(GEN_ANDROID, 'app', 'src', 'main', 'res', 'xml')
+    os.makedirs(res_xml, exist_ok=True)
+    nsc = os.path.join(res_xml, 'network_security_config.xml')
+    if not os.path.isfile(nsc):
+        with open(nsc, 'w', encoding='utf-8') as fh:
+            fh.write(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<!-- P5.10 B-1.3 : cleartext limité au LOOPBACK (moteur\n'
+                '     torrent librqbit sur 127.0.0.1). Jamais de cleartext\n'
+                '     public : base-config reste false. -->\n'
+                '<network-security-config>\n'
+                '    <base-config cleartextTrafficPermitted="false">\n'
+                '        <trust-anchors>\n'
+                '            <certificates src="system" />\n'
+                '        </trust-anchors>\n'
+                '    </base-config>\n'
+                '    <domain-config cleartextTrafficPermitted="true">\n'
+                '        <domain includeSubdomains="false">127.0.0.1</domain>\n'
+                '        <domain includeSubdomains="false">localhost</domain>\n'
+                '        <domain includeSubdomains="false">10.0.2.2</domain>\n'
+                '    </domain-config>\n'
+                '</network-security-config>\n'
+            )
+        print('network_security_config.xml écrit (loopback uniquement)')
+    if s != orig:
+        with open(m, 'w', encoding='utf-8') as fh:
+            fh.write(s)
+        print('AndroidManifest.xml patché (cleartext loopback)')
+    else:
+        print('manifest: déjà à jour')
+
+
+def patch_main_activity():
+    """P5.10 B-6 : pont presse-papiers NATIF (@JavascriptInterface).
+
+    La WebView Android bloque navigator.clipboard.readText() SILENCIEUSEMENT
+    (aucun popup OS, politique différente de Chrome) — « il n'y a toujours
+    aucun pop-up pour dire autoriser le copier-coller ». Le pont Java
+    window.NetflyBridge.readClipboard() lit le ClipboardManager système
+    directement, sans permission runtime ni popup.
+
+    Hook : WryActivity (père de TauriActivity) expose
+    `open fun onWebViewCreate(webView: WebView)` (source wry/dev) — override
+    avec la signature exacte, addJavascriptInterface injecté dans TOUTES les
+    pages (PWA Railway incluse).
+
+    gen/android est régénéré par `tauri android init` à chaque build CI : le
+    patch vit ici, ré-appliqué après init et via le shim --bump-only.
+    Idempotent : ne réécrit que si le pont est absent.
+    """
+    mains = glob.glob(os.path.join(GEN_ANDROID, 'app', 'src', 'main', 'java', '**', 'MainActivity.kt'), recursive=True)
+    if not mains:
+        print('MainActivity.kt: absent (init pas encore passé)')
+        return
+    p = mains[0]
+    with open(p, encoding='utf-8') as fh:
+        s = fh.read()
+    if 'NetflyBridge' in s:
+        print('MainActivity.kt: pont presse-papiers déjà présent')
+        return
+    # 1) imports requis (idempotent)
+    imports_needed = [
+        'import android.content.ClipboardManager',
+        'import android.content.Context',
+        'import android.webkit.WebView',
+    ]
+    pm = re.search(r'^(\s*package\s+\S+\s*)$', s, re.M)
+    if pm:
+        add = '\n'.join(i for i in imports_needed if i not in s)
+        if add:
+            s = s[:pm.end()] + '\n\n' + add + s[pm.end():]
+    # 2) override onWebViewCreate dans le corps de MainActivity
+    cls = re.search(r'class\s+MainActivity\s*:\s*TauriActivity\s*\(\s*\)\s*\{', s)
+    override_block = '''
+    // P5.10 B-6 : expose window.NetflyBridge à la PWA chargée dans la WebView
+    // — navigator.clipboard.readText() est bloqué silencieusement par la
+    // WebView Android (aucun popup OS). Lecture directe ClipboardManager.
+    override fun onWebViewCreate(webView: WebView) {
+        super.onWebViewCreate(webView)
+        webView.addJavascriptInterface(NetflyBridge(this), "NetflyBridge")
+    }
+'''
+    if cls:
+        s = s[:cls.end()] + override_block + s[cls.end():]
+    else:
+        print('!! classe MainActivity non trouvée — pont non injecté')
+        return
+    # 3) classe du pont, en fin de fichier
+    bridge = '''
+/** P5.10 B-6 — pont presse-papiers exposé sous window.NetflyBridge.
+ *  readClipboard() est appelé SYNCHRONE depuis la PWA (Torrent.tsx) ; les
+ *  méthodes @JavascriptInterface tournent sur un thread de fond — le
+ *  ClipboardManager reste lisible hors UI thread. */
+class NetflyBridge(private val ctx: Context) {
+    @android.webkit.JavascriptInterface
+    fun readClipboard(): String? {
+        return try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = cm?.primaryClip ?: return null
+            if (clip.itemCount == 0) null else clip.getItemAt(0)?.coerceToText(ctx)?.toString()
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+'''
+    s = s.rstrip() + '\n' + bridge
+    with open(p, 'w', encoding='utf-8') as fh:
+        fh.write(s)
+    print('MainActivity.kt : pont presse-papiers NetflyBridge injecté')
+
+
 def main():
     if '--bump-only' in sys.argv[1:]:
         bump_files()
         patch_repositories()
+        patch_android_manifest()
+        patch_main_activity()
         return
     print('== android_gradle_patch ==')
     install_m2()
     write_init_script()
     bump_files()
     patch_repositories()
+    patch_android_manifest()
+    patch_main_activity()
     write_settings_stub()
     install_shim()
 
