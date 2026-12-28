@@ -78,6 +78,14 @@ fn main() {
                 "torrent_stream_url",
                 "torrent_files",
                 "torrent_update_files",
+                // P5.11 (7df5455) + P5.12 : statut/pause/reprise étaient
+                // enregistrés dans invoke_handler (1a5ca84) mais ABSENTS
+                // d'ICI → allow-torrent-status/pause/resume n'existait pas →
+                // la page Téléchargements aurait été rejetée à l'invocation
+                // (« not allowed ») même une fois le build vert.
+                "torrent_status",
+                "torrent_pause",
+                "torrent_resume",
                 "mpv_play",
                 "play_with_audio",
                 "probe_audio_tracks",
@@ -92,6 +100,15 @@ fn main() {
                 "downloads_delete",
                 "download_start",
                 "download_status",
+                // P5.12 : pause/reprise réelle des téléchargements HTTP/HLS
+                // (fichier partiel conservé ; reprise Range / par segments).
+                "download_pause",
+                "download_resume",
+                // P5.11 (af1be98) + P5.12 : download_hls_start (P0-4) était
+                // implémenté et enregistré mais ABSENT d'ICI ET de
+                // capabilities/default.json → c'est littéralement le
+                // « téléchargement HLS refusé par le shell natif » constaté.
+                "download_hls_start",
                 // P5.7 (9186930) : purge_cache était enregistré dans
                 // invoke_handler mais absent d'ICI → « Vider le cache » depuis
                 // la PWA distante était rejeté à l'invocation (bug latent

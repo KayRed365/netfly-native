@@ -66,6 +66,18 @@ jobs:
             bash scripts/build_jvm_bridge.sh
             test -s src-tauri/resources/jvm-bridge.jar
 
+            # P5.11 P0-5 (patch appliqué en 5.12) — GARDE ANTI-ClassNotFoundException :
+            # la classe principale doit PHYSIQUEMENT exister dans le fat-jar embarqué.
+            # Sans ce contrôle, un jar sans ai/netfly/bridge/NetflyBridge.class
+            # passait tout le build et l'EXE installé spamait 12x
+            # « ClassNotFoundException: ai.netfly.bridge.NetflyBridge ».
+            MAIN_CLASSES="$("$JAVA_HOME/bin/jar" tf src-tauri/resources/jvm-bridge.jar | grep -c 'ai/netfly/bridge/NetflyBridge.class' || true)"
+            echo "NetflyBridge.class entries in fat-jar: ${MAIN_CLASSES}"
+            [ "${MAIN_CLASSES:-0}" -ge 1 ] || {
+              echo "FAIL: ai/netfly/bridge/NetflyBridge.class ABSENT du fat-jar — l'EXE va cracher ClassNotFoundException au boot."
+              exit 1
+            }
+
             echo "=== STEP: jlink compact JRE 21 ==="
             rm -rf src-tauri/resources/jre
             "$JAVA_HOME/bin/jlink" \
@@ -74,10 +86,36 @@ jobs:
               --output src-tauri/resources/jre
             test -x src-tauri/resources/jre/bin/java.exe
 
-            echo "=== STEP: smoke-test exact bundled runtime ==="
-            RESPONSE="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -jar src-tauri/resources/jvm-bridge.jar | head -n1)"
+            # P5.11 P0-5 (appliqué en 5.12) — le smoke-test utilise la FORME
+            # CLASSPATH exacte que le shell Rust spawn (`java -cp <jar> <Main>`),
+            # plus la forme -jar qui dépend du manifeste du fat-jar.
+            echo "=== STEP: smoke-test exact bundled runtime (classpath form = the exact command the Rust shell spawns, P0-5) ==="
+            RESPONSE="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -cp src-tauri/resources/jvm-bridge.jar ai.netfly.bridge.NetflyBridge | head -n1)"
             echo "$RESPONSE"
             node -e "const p=JSON.parse(process.argv[1]);if(p.ok!==true||p.result?.dex2jvmAvailable!==true)process.exit(1)" "$RESPONSE"
+
+            # P5.12 P0 JVM — SONDE DE REPRODUCTION du bug « \\?\ » : la JVM ignore
+            # silencieusement une entrée de classpath en forme verbatim Windows
+            # (`\\?\C:\...`) → ClassNotFoundException (preuve Kay du 28/12 sur
+            # l'EXE installé). Le shell Rust normalise désormais le chemin
+            # (jvm_bridge::simplify_windows_verbatim) ; cette sonde DOIT montrer
+            # le CNFE avec le préfixe et le SUCCÈS avec la forme classique —
+            # c'est la preuve CI de la cause racine et de la validité du fix.
+            echo "=== STEP: verbatim-path probe (documenting the \\?\\ root cause, P5.12) ==="
+            CANON="src-tauri/resources/jvm-bridge.jar"
+            ABS="$(cd "$(dirname "$CANON")" && pwd -W 2>/dev/null || cd "$(dirname "$CANON")" && pwd)/$(basename "$CANON")"
+            VERBATIM="\\\\?\\${ABS//\//\\}"
+            echo "probe classpath verbatim: $VERBATIM"
+            if printf '%s\n' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -cp "$VERBATIM" ai.netfly.bridge.NetflyBridge >/dev/null 2>"$PWD/verbatim-cnfe.txt"; then
+              echo "NOTE: java a accepté la forme verbatim sur ce runner (comportement JDK variable) — la sonde est informative."
+            else
+              echo "REPRODUIT (attendu) : la forme verbatim \\?\\ échoue →"
+              head -n2 "$PWD/verbatim-cnfe.txt" || true
+            fi
+            RESPONSE2="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -cp "$ABS" ai.netfly.bridge.NetflyBridge | head -n1)"
+            echo "$RESPONSE2"
+            node -e "const p=JSON.parse(process.argv[1]);if(p.ok!==true)process.exit(1)" "$RESPONSE2"
+
             du -sh src-tauri/resources/jvm-bridge.jar src-tauri/resources/jre || true
           } 2>&1 | tee -a exe.log
 

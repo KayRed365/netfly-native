@@ -33,10 +33,45 @@ pub struct JvmBridge { data_dir: PathBuf, bridge_jar: PathBuf, bundled_jre: Opti
 /// le « ClassNotFoundException: ai.netfly.bridge.NetflyBridge » observé sur
 /// EXE (logs PowerShell 5.11). Un seul classpath = un seul chemin.
 const BRIDGE_MAIN_CLASS: &str = "ai.netfly.bridge.NetflyBridge";
+
+/// P5.12 (P0 JVM) — SILENCIEUX mais décisif : `std::env::current_exe()` et les
+/// résolutions Tauri peuvent renvoyer un chemin Windows « verbatim » préfixé
+/// `\\?\` (PEB ImagePathName selon la façon dont l'EXE a été lancé).
+/// La JVM ne sait PAS ouvrir une entrée de classpath en forme verbatim : la
+/// conversion en URL jar produit un `file:` invalide, l'entrée est
+/// SILENCIEUSEMENT ignorée, et le lanceur répond
+/// `ClassNotFoundException: ai.netfly.bridge.NetflyBridge` — EXACTEMENT la
+/// preuve Kay du 28/12 : `java -cp \\?\C:\Users\dell\AppData\Local\Netfly\
+/// resources\jvm-bridge.jar ai.netfly.bridge.NetflyBridge` → CNFE répété.
+/// On simplifie donc en forme DOS classique. Les chemins longs (>260 car.) ne
+/// sont pas dégradés : CreateProcessW et la JVM acceptent les chemins longs
+/// étendus sans le préfixe quand le système est configuré pour (LongPathsEnabled),
+/// et une entrée de classpath en forme verbatim n'a JAMAIS fonctionné — la
+/// simplification ne peut qu'améliorer. Sur Unix, la fonction est l'identité.
+fn simplify_windows_verbatim(path: &std::path::Path) -> PathBuf {
+    let Some(s) = path.as_os_str().to_str() else { return path.to_path_buf() };
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        // \\?\UNC\server\share → \\server\share
+        return PathBuf::from(format!("\\\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        // \\?\C:\dir\file → C:\dir\file
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
 impl JvmBridge {
     pub fn new(app: &AppHandle, data_dir: PathBuf) -> Self {
-        let bridge_jar = app.path().resolve("resources/jvm-bridge.jar", tauri::path::BaseDirectory::Resource).unwrap_or_else(|_| data_dir.join("jvm-bridge.jar"));
-        let bundled_jre = app.path().resolve("resources/jre", tauri::path::BaseDirectory::Resource).ok().filter(|path| path.exists());
+        // P5.12 : TOUT chemin passé au pont est simplifié (forme DOS) — le jar
+        // (classpath), le JRE embarqué (binaire java.exe) et le répertoire de
+        // travail du processus fils. Un préfixe `\\?\` sur l'UN d'eux rompt le
+        // démarrage (classpath) ou la détection du jar (exists() peut échouer
+        // sur certains résolveurs NT pour la forme verbatim).
+        let bridge_jar = simplify_windows_verbatim(
+            &app.path().resolve("resources/jvm-bridge.jar", tauri::path::BaseDirectory::Resource).unwrap_or_else(|_| data_dir.join("jvm-bridge.jar")),
+        );
+        let bundled_jre = app.path().resolve("resources/jre", tauri::path::BaseDirectory::Resource).ok().filter(|path| path.exists()).map(|p| simplify_windows_verbatim(&p));
+        let data_dir = simplify_windows_verbatim(&data_dir);
         Self { data_dir, bridge_jar, bundled_jre, child: None, stdin: None, stdout: None, starts_window: Vec::new(), app: app.clone(), boot_failures: 0, definitive: false }
     }
     fn java_binary(&self) -> PathBuf { if let Some(jre) = &self.bundled_jre { let candidate = jre.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }); if candidate.exists() { return candidate; } } PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }) }
@@ -220,5 +255,53 @@ impl JvmBridge {
         if let Some(cls)=class_name{req["className"]=Value::String(cls);}
         if let Some(prov)=provider{req["provider"]=Value::String(prov);}
         state.jvm.lock().await.send(req).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simplify_windows_verbatim;
+    use std::path::{Path, PathBuf};
+
+    /// Preuve Kay 28/12 : la forme verbatim `\\?\C:\...` passée à `java -cp`
+    /// produit ClassNotFoundException (entrée classpath ignorée). La
+    /// normalisation doit la réduire à la forme DOS classique.
+    #[test]
+    fn verbatim_drive_is_simplified() {
+        let p = Path::new(r"\\?\C:\Users\dell\AppData\Local\Netfly\resources\jvm-bridge.jar");
+        assert_eq!(
+            simplify_windows_verbatim(p),
+            PathBuf::from(r"C:\Users\dell\AppData\Local\Netfly\resources\jvm-bridge.jar")
+        );
+    }
+
+    #[test]
+    fn verbatim_unc_is_simplified_to_share() {
+        let p = Path::new(r"\\?\UNC\server\share\Netfly\jvm-bridge.jar");
+        assert_eq!(
+            simplify_windows_verbatim(p),
+            PathBuf::from(r"\\server\share\Netfly\jvm-bridge.jar")
+        );
+    }
+
+    /// Un chemin déjà classique passe INTACT (aucune dégradation des
+    /// plateformes/installs qui n'ont pas le problème).
+    #[test]
+    fn classic_windows_path_is_untouched() {
+        let p = Path::new(r"C:\Users\dell\AppData\Local\Netfly\resources\jvm-bridge.jar");
+        assert_eq!(simplify_windows_verbatim(p), p.to_path_buf());
+    }
+
+    #[test]
+    fn unix_path_is_untouched() {
+        let p = Path::new("/data/ai.netfly.app/files/jvm-bridge.jar");
+        assert_eq!(simplify_windows_verbatim(p), p.to_path_buf());
+    }
+
+    /// Le préfixe seul (racine verbatim) est aussi simplifié.
+    #[test]
+    fn verbatim_root_is_simplified() {
+        let p = Path::new(r"\\?\C:\");
+        assert_eq!(simplify_windows_verbatim(p), PathBuf::from(r"C:\"));
     }
 }

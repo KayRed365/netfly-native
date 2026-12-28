@@ -354,7 +354,17 @@ fn stats_to_status(id: &str, stats: librqbit::TorrentStats) -> TorrentStatus {
         downloaded_bytes: stats.progress_bytes,
         total_bytes: stats.total_bytes,
         download_speed_bps: live.map(|l| l.download_speed.as_bytes()).unwrap_or(0),
-        eta_seconds: live.and_then(|l| l.time_remaining.as_ref().map(|d| d.0.as_secs())),
+        // P5.12 : ETA calculée ICI (octets restants / vitesse mesurée) — le
+        // champ `time_remaining` de librqbit 9.1 renvoie une structure à champ
+        // PRIVÉ (`DurationWithHumanReadable.0` → E0616 sur les 5 derniers runs
+        // CI du 28/12 : build-exe/build-apk/CI/e2e rouges, donc P0-2/P0-4
+        // jamais livrés dans l'APK/EXE installé). Le calcul local n'utilise que
+        // l'API publique, est déterministe et se met à jour à chaque interro.
+        eta_seconds: {
+            let speed = live.map(|l| l.download_speed.as_bytes()).unwrap_or(0);
+            let remaining = stats.total_bytes.saturating_sub(stats.progress_bytes);
+            if !stats.finished && speed > 0 && remaining > 0 { Some(remaining / speed) } else { None }
+        },
         finished: stats.finished,
         error: stats.error.clone(),
     }

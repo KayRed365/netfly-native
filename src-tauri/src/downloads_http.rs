@@ -7,9 +7,21 @@
 //! Téléchargements. Progression exposée par `download_status` (taille écrite
 //! vs Content-Length) — la page Téléchargements relit `downloads_list`.
 //!
-//! Limitation honnête : seuls les fichiers directs (mp4/mkv/webm) sont
-//! téléchargeables — un manifeste HLS (m3u8) reste en streaming ; la fiche
-//! de téléchargement ne propose que les sources directes.
+//! P5.12 — durcissement d'honnêteté (tests réels du 28/12 : « fichiers MP4 de
+//! quelques Ko présentés comme téléchargés ») :
+//!   · une réponse `text/html` / `application/json` (page d'erreur déguisée en
+//!     200) est REFUSÉE avec un message explicite — jamais écrite comme .mp4 ;
+//!   · un fichier écrit dont la taille ne correspond pas au Content-Length, ou
+//!     dont la taille est anormalement petite (< 100 Ko, taille inconnue), est
+//!     marqué ÉCHEC et supprimé — jamais « terminé » ;
+//!   · un serveur qui ne parle plus (chunk muet > 30 s) fait échouer le
+//!     téléchargement — plus de barre qui tourne indéfiniment ;
+//!   · `download_pause` / `download_resume` : pause réelle (le fichier partiel
+//!     est conservé) et reprise par requête `Range: bytes=<écrits>-` (ou
+//!     reprise par segments pour le HLS) ;
+//!   · HLS : segment d'initialisation `#EXT-X-MAP` téléchargé en tête, flux
+//!     chiffrés AES-128 refusés avec un message clair (au lieu d'un .ts
+//!     illisible), 2 essais par segment avant échec.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,6 +32,14 @@ use tauri::{AppHandle, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex as AsyncMutex;
 
+const BFF_REFERER: &str = "https://netfly-pwa-temp-production.up.railway.app/";
+/// Taille minimale crédible d'une vidéo directe quand le serveur n'annonce
+/// pas de Content-Length : en dessous, c'est presque sûr une page d'erreur ou
+/// une réponse tronquée — on refuse de l'appeler « téléchargement terminé ».
+const MIN_PLAUSIBLE_VIDEO_BYTES: u64 = 100_000;
+/// Inactivité maximale d'un serveur avant échec explicite (P5.12).
+const IDLE_TIMEOUT_SECS: u64 = 30;
+
 #[derive(Clone, Serialize)]
 pub struct HttpDownloadStatus {
     pub name: String,
@@ -29,6 +49,9 @@ pub struct HttpDownloadStatus {
     pub total_bytes: u64,
     /// false = en cours, true = terminé (ou abandonné : voir error).
     pub done: bool,
+    /// P5.12 : true après `download_pause` (le fichier partiel est conservé,
+    /// `download_resume` reprend là où il s'est arrêté).
+    pub paused: bool,
     pub error: Option<String>,
 }
 
@@ -37,6 +60,39 @@ type Registry = Arc<AsyncMutex<HashMap<String, HttpDownloadStatus>>>;
 /// Registre global (une seule instance par process, quel que soit le shell).
 fn registry() -> Registry {
     static REG: OnceLock<Registry> = OnceLock::new();
+    REG.get_or_init(|| Arc::new(AsyncMutex::new(HashMap::new()))).clone()
+}
+
+type Controls = Arc<AsyncMutex<HashMap<String, Arc<std::sync::AtomicBool>>>>;
+
+/// P5.12 : drapeau de pause par téléchargement (lu par la tâche d'écriture à
+/// chaque chunk ; set par `download_pause`).
+fn controls() -> Controls {
+    static REG: OnceLock<Controls> = OnceLock::new();
+    REG.get_or_init(|| Arc::new(AsyncMutex::new(HashMap::new()))).clone()
+}
+
+/// P5.12 : mémoire de reprise par téléchargement — chemin du partiel, URL
+/// source et point d'avancement (octets écrits pour DIRECT, segments écrits
+/// pour HLS) survivent à la fin de la tâche d'écriture, pour que
+/// `download_resume` reprenne, et pour que `finish_download` puisse nettoyer
+/// le bon fichier en cas d'échec.
+#[derive(Clone)]
+struct ResumeInfo {
+    path: PathBuf,
+    url: String,
+    /// Octets écrits (DIRECT) — inutilisé pour HLS.
+    bytes: u64,
+    /// Segments déjà écrits (HLS) — inutilisé pour DIRECT.
+    segments_done: usize,
+    /// true = HLS (reprise par segments), false = DIRECT (reprise par Range).
+    is_hls: bool,
+}
+
+type ResumeMap = Arc<AsyncMutex<HashMap<String, ResumeInfo>>>;
+
+fn resume_map() -> ResumeMap {
+    static REG: OnceLock<ResumeMap> = OnceLock::new();
     REG.get_or_init(|| Arc::new(AsyncMutex::new(HashMap::new()))).clone()
 }
 
@@ -65,6 +121,67 @@ fn sanitize_name(raw: &str, url: &str) -> String {
         name.push_str(&ext);
     }
     name
+}
+
+/// Le serveur a-t-il répondu quelque chose qui N'EST PAS une vidéo ?
+/// Les hébergeurs répondent souvent 200 + une page HTML (lien expiré, quota,
+/// Cloudflare) : l'ancien code l'écrivait fidèlement dans un .mp4 de 2 Ko et
+/// le déclarait « terminé ». Désormais : refus explicite.
+fn looks_like_error_payload(ctype: &str) -> bool {
+    let c = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    c.starts_with("text/")
+        || c == "application/json"
+        || c == "application/xhtml+xml"
+        || c == "application/xml"
+}
+
+/// Issue d'une tâche d'écriture — la mise à jour du registre est centralisée
+/// dans `finish_download` pour que pause / échec / succès soient mutuellement
+/// exclusifs et honnêtes (un seul état visible par la PWA).
+enum Outcome {
+    Completed { written: u64, total: u64 },
+    Paused { written: u64, total: u64 },
+    Failed { written: u64, error: String },
+}
+
+async fn finish_download(key: &str, outcome: Outcome, reg: Registry, cleanup_on_fail: bool) {
+    let failed = matches!(outcome, Outcome::Failed { .. });
+    {
+        let mut map = reg.lock().await;
+        if let Some(s) = map.get_mut(key) {
+            match outcome {
+                Outcome::Completed { written, total } => {
+                    s.downloaded_bytes = written;
+                    s.total_bytes = total;
+                    s.done = true;
+                    s.paused = false;
+                    s.error = None;
+                }
+                Outcome::Paused { written, total } => {
+                    s.downloaded_bytes = written;
+                    s.total_bytes = total;
+                    s.done = false;
+                    s.paused = true;
+                    s.error = None;
+                }
+                Outcome::Failed { written, error } => {
+                    s.downloaded_bytes = written;
+                    s.done = true;
+                    s.paused = false;
+                    s.error = Some(error);
+                }
+            }
+        }
+    }
+    if failed && cleanup_on_fail {
+        // Un fichier en échec nette ne traîne pas (l'utilisateur re-télécharge ;
+        // un fichier PARTIEL en pause reste sur le disque et reste lisible).
+        let path = resume_map().lock().await.get(key).map(|i| i.path.clone());
+        if let Some(path) = path {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+        log::warn!("download échoué : {key}");
+    }
 }
 
 /// Démarre un téléchargement HTTP en arrière-plan. Répond IMMÉDIATEMENT avec
@@ -109,86 +226,271 @@ pub async fn download_start(
         downloaded_bytes: 0,
         total_bytes: 0,
         done: false,
+        paused: false,
         error: None,
     };
     let reg = registry();
     reg.lock().await.insert(status.name.clone(), status.clone());
+    let ctl = Arc::new(std::sync::AtomicBool::new(false));
+    controls().lock().await.insert(status.name.clone(), ctl.clone());
+    resume_map().lock().await.insert(
+        status.name.clone(),
+        ResumeInfo { path: path.clone(), url: url.clone(), bytes: 0, segments_done: 0, is_hls: false },
+    );
     let display = path.display().to_string();
+    let key = status.name.clone();
     tokio::spawn(async move {
-        let _ = run_download(url, path, reg).await;
+        let outcome = run_download(url, path, reg.clone(), ctl, key.clone(), 0, false).await;
+        finish_download(&key, outcome, reg, true).await;
     });
 
     log::info!("download HTTP démarré (app-only) : → {}", display);
     Ok(status)
 }
 
-async fn run_download(url: String, path: PathBuf, reg: Registry) -> Result<(), String> {
-    let key = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let client = reqwest::Client::builder()
+async fn run_download(
+    url: String,
+    path: PathBuf,
+    reg: Registry,
+    ctl: Arc<std::sync::AtomicBool>,
+    key: String,
+    start_offset: u64,
+    append: bool,
+) -> Outcome {
+    let client = match reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
         .build()
-        .map_err(|e| e.to_string())?;
-    let resp = client
+    {
+        Ok(c) => c,
+        Err(e) => return Outcome::Failed { written: start_offset, error: e },
+    };
+    let mut req = client
         .get(&url)
-        .header("Referer", "https://netfly-pwa-temp-production.up.railway.app/")
+        .header("Referer", BFF_REFERER);
+    if append && start_offset > 0 {
+        req = req.header("Range", format!("bytes={start_offset}-"));
+    }
+    let resp = match req
         .timeout(std::time::Duration::from_secs(3600))
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?;
-    let total = resp.content_length().unwrap_or(0);
-
-    let mut file = tokio::fs::File::create(&path).await.map_err(|e| e.to_string())?;
-    let mut stream = resp;
-    let mut written: u64 = 0;
-    let mut last_ping = std::time::Instant::now();
-    let mut buf = [0u8; 64 * 1024];
-    let result: Result<(), String> = async {
-        while let Some(chunk) = stream.chunk().await.map_err(|e| e.to_string())? {
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-            written += chunk.len() as u64;
-            if last_ping.elapsed().as_millis() >= 500 {
-                last_ping = std::time::Instant::now();
-                let mut map = reg.lock().await;
-                if let Some(s) = map.get_mut(&key) {
-                    s.downloaded_bytes = written;
-                    s.total_bytes = total;
-                }
-            }
-        }
-        file.flush().await.map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    .await;
-
     {
-        let mut map = reg.lock().await;
-        if let Some(s) = map.get_mut(&key) {
-            s.downloaded_bytes = written;
-            s.total_bytes = total;
-            match &result {
-                Ok(()) => s.done = true,
-                Err(e) => {
-                    s.done = true;
-                    s.error = Some(e.clone());
-                }
+        Ok(r) => r,
+        Err(e) => return Outcome::Failed { written: start_offset, error: e.to_string() },
+    };
+
+    // P5.12 — GARDE CONTENT-TYPE : une page HTML/JSON déguisée en 200 ne doit
+    // jamais être écrite dans un .mp4 « téléchargé avec succès ».
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if looks_like_error_payload(&ctype) {
+        return Outcome::Failed {
+            written: start_offset,
+            error: format!("le serveur a renvoyé « {ctype} » — pas une vidéo (lien expiré ou bloqué ?) ; téléchargement annulé"),
+        };
+    }
+
+    // Reprise : le serveur répond 206 (Range accepté) → on complète le partiel.
+    // 200 (Range ignoré) → on repart de zéro (le fichier est tronqué).
+    let mut offset = start_offset;
+    let appending = append && start_offset > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if append && start_offset > 0 && !appending {
+        offset = 0;
+    }
+    let total = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|len| if appending { offset + len } else { len })
+        .unwrap_or(0);
+
+    let open = if appending {
+        tokio::fs::OpenOptions::new().append(true).open(&path).await
+    } else {
+        tokio::fs::File::create(&path).await
+    };
+    let mut file = match open {
+        Ok(f) => f,
+        Err(e) => return Outcome::Failed { written: offset, error: format!("ouverture fichier: {e}") },
+    };
+
+    let mut stream = resp;
+    let mut written = offset;
+    let mut last_ping = std::time::Instant::now();
+    let mut result: Outcome = Outcome::Completed { written: 0, total: 0 };
+    loop {
+        // P5.12 — TIMEOUT D'INACTIVITÉ : un serveur muet > 30 s fait échouer le
+        // téléchargement (plus de barre qui tourne indéfiniment sur un flux
+        // zombie ; un échec explicite est affiché à la place).
+        let chunk = match tokio::time::timeout(std::time::Duration::from_secs(IDLE_TIMEOUT_SECS), stream.chunk()).await {
+            Ok(Ok(Some(c))) => c,
+            Ok(Ok(None)) => {
+                result = Outcome::Completed { written, total };
+                break;
+            }
+            Ok(Err(e)) => {
+                result = Outcome::Failed { written, error: e.to_string() };
+                break;
+            }
+            Err(_) => {
+                result = Outcome::Failed {
+                    written,
+                    error: "le serveur ne répond plus (30 s sans octet) — téléchargement interrompu".into(),
+                };
+                break;
+            }
+        };
+        if ctl.load(std::sync::atomic::Ordering::Relaxed) {
+            // Pause demandée : on garde le partiel, on sort SANS marquer done.
+            result = Outcome::Paused { written, total };
+            break;
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            result = Outcome::Failed { written, error: format!("écriture: {e}") };
+            break;
+        }
+        written += chunk.len() as u64;
+        if last_ping.elapsed().as_millis() >= 500 {
+            last_ping = std::time::Instant::now();
+            let mut map = reg.lock().await;
+            if let Some(s) = map.get_mut(&key) {
+                s.downloaded_bytes = written;
+                s.total_bytes = total;
             }
         }
     }
-    if let Err(e) = &result {
-        // Un fichier incomplet en erreur nette ne traîne pas (l'utilisateur
-        // re-télécharge ; un fichier PARTIEL toujours en cours reste lisible).
-        let _ = tokio::fs::remove_file(&path).await;
-        log::warn!("download HTTP échoué : {} ({})", key, e);
-    } else {
-        log::info!("download HTTP terminé : {} ({} octets)", key, written);
+
+    // P5.12 — CONTRÔLE D'INTÉGRITÉ : un « succès » mensonger est impossible.
+    let verified = match result {
+        Outcome::Completed { written, total } => {
+            if total > 0 && written != total {
+                Outcome::Failed {
+                    written,
+                    error: format!("téléchargement incomplet : {written}/{total} octets reçus — fichier supprimé"),
+                }
+            } else if total == 0 && written < MIN_PLAUSIBLE_VIDEO_BYTES {
+                Outcome::Failed {
+                    written,
+                    error: format!("fichier anormalement petit ({written} octets) — contenu probablement incomplet ; téléchargement annulé"),
+                }
+            } else {
+                match file.flush().await {
+                    Ok(()) => Outcome::Completed { written, total },
+                    Err(e) => Outcome::Failed { written, error: format!("flush: {e}") },
+                }
+            }
+        }
+        other => other,
+    };
+    // Mémoire de reprise (pour download_resume) — point d'arrêt à jour.
+    {
+        let mut rm = resume_map().lock().await;
+        if let Some(info) = rm.get_mut(&key) {
+            info.bytes = match &verified {
+                Outcome::Paused { written, .. } => *written,
+                Outcome::Failed { written, .. } => *written,
+                Outcome::Completed { written, .. } => *written,
+            };
+        }
     }
-    result
+    verified
 }
 
 /// Progression d'un téléchargement HTTP (0 = inconnu / terminé depuis longtemps).
 #[tauri::command]
 pub async fn download_status(name: String) -> Result<Option<HttpDownloadStatus>, String> {
+    let reg = registry();
+    let map = reg.lock().await;
+    Ok(map.get(&name).cloned())
+}
+
+/// P5.12 — PAUSE d'un téléchargement HTTP/HLS : l'écriture s'arrête au prochain
+/// chunk, le fichier partiel est conservé, l'entrée reste visible en pause.
+#[tauri::command]
+pub async fn download_pause(name: String) -> Result<bool, String> {
+    let ctl = {
+        let map = controls().lock().await;
+        map.get(&name).cloned()
+    };
+    let Some(ctl) = ctl else { return Ok(false) };
+    ctl.store(true, std::sync::atomic::Ordering::Relaxed);
+    let reg = registry();
+    let mut map = reg.lock().await;
+    if let Some(s) = map.get_mut(&name) {
+        if !s.done {
+            s.paused = true;
+        }
+    }
+    log::info!("download {name} : pause demandée");
+    Ok(true)
+}
+
+/// P5.12 — REPRISE d'un téléchargement en pause : DIRECT reprend par requête
+/// Range (octets déjà écrits conservés) ; HLS reprend au segment suivant
+/// (segments déjà écrits conservés). Le fichier partiel n'est repris depuis
+/// zéro que si le serveur refuse Range (200 → reprise complète).
+#[tauri::command]
+pub async fn download_resume(
+    app: AppHandle,
+    name: String,
+) -> Result<Option<HttpDownloadStatus>, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir: {e}"))?;
+    let dir = data_dir.join("Downloads");
+    let (info, status, ctl) = {
+        let rm = resume_map().lock().await;
+        let reg = registry();
+        let map = reg.lock().await;
+        let ctls = controls().lock().await;
+        let st = map.get(&name).cloned();
+        match (rm.get(&name).cloned(), st) {
+            (Some(i), Some(s)) => (i, s, ctls.get(&name).cloned()),
+            _ => return Ok(None),
+        }
+    };
+    let Some(ctl) = ctl else { return Ok(None) };
+    // Un téléchargement terminé ou en erreur ne se reprend pas (ré-télécharger
+    // crée une nouvelle entrée ; « Réessayer » côté PWA appelle download_start).
+    if status.done {
+        return Ok(Some(status));
+    }
+    ctl.store(false, std::sync::atomic::Ordering::Relaxed);
+    {
+        let reg = registry();
+        let mut map = reg.lock().await;
+        if let Some(s) = map.get_mut(&name) {
+            s.paused = false;
+            s.error = None;
+        }
+    }
+    let reg = registry();
+    let key = name.clone();
+    if info.is_hls {
+        let path = dir.join(&name);
+        let segments_done = info.segments_done;
+        tokio::spawn(async move {
+            let outcome =
+                run_hls_download_resumed(info.url, path, reg.clone(), ctl, key.clone(), segments_done).await;
+            finish_download(&key, outcome, reg, true).await;
+        });
+    } else {
+        let path = dir.join(&name);
+        let offset = status.downloaded_bytes.max(info.bytes);
+        let url = info.url.clone();
+        tokio::spawn(async move {
+            let outcome = run_download(url, path, reg.clone(), ctl, key.clone(), offset, true).await;
+            finish_download(&key, outcome, reg, true).await;
+        });
+    }
+    log::info!("download {name} : reprise");
     let reg = registry();
     let map = reg.lock().await;
     Ok(map.get(&name).cloned())
@@ -204,6 +506,9 @@ pub async fn download_status(name: String) -> Result<Option<HttpDownloadStatus>,
 /* chaque segment BOUT À BOUT dans un .ts lisible pendant et après       */
 /* (ExoPlayer/mpv lisent .ts nativement ; Range 206 sur le partiel).     */
 /* Progression = segments téléchargés / segments annoncés.               */
+/* P5.12 : segment d'initialisation #EXT-X-MAP écrit en tête (fMP4),     */
+/* flux chiffrés AES-128 refusés avec un message clair, 2 essais par     */
+/* segment, pause/reprise par segments (download_pause/download_resume). */
 /* ------------------------------------------------------------------ */
 
 fn hls_client() -> Result<reqwest::Client, String> {
@@ -223,7 +528,7 @@ fn hls_resolve(base: &reqwest::Url, uri: &str) -> Option<reqwest::Url> {
 async fn hls_media_playlist(client: &reqwest::Client, url: reqwest::Url) -> Result<(reqwest::Url, String), String> {
     let text = client
         .get(url.clone())
-        .header("Referer", "https://netfly-pwa-temp-production.up.railway.app/")
+        .header("Referer", BFF_REFERER)
         .timeout(std::time::Duration::from_secs(20))
         .send()
         .await
@@ -261,13 +566,80 @@ async fn hls_media_playlist(client: &reqwest::Client, url: reqwest::Url) -> Resu
     Ok((url, text))
 }
 
-/// D'une playlist média : la liste ordonnée des URIs de segments.
-fn hls_segments(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(String::from)
-        .collect()
+/// D'une playlist média : (URI du segment d'initialisation #EXT-X-MAP si
+/// présent, liste ordonnée des URIs de segments).
+fn hls_parse_media(text: &str) -> (Option<String>, Vec<String>) {
+    let mut init: Option<String> = None;
+    let mut segments: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(attrs) = line.strip_prefix("#EXT-X-MAP:") {
+            if init.is_none() {
+                init = attrs.split(',').find_map(|kv| {
+                    let kv = kv.trim();
+                    kv.strip_prefix("URI=\"").and_then(|v| v.strip_suffix('"').map(String::from))
+                });
+            }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            segments.push(String::from(line));
+        }
+    }
+    (init, segments)
+}
+
+/// P5.12 — un flux HLS chiffré (AES-128/SAMPLE-AES) concaténé sans déchiffrement
+/// produit un .ts illisible : refus EXPLICITE (source incompatible signalée)
+/// au lieu d'un fichier cassé présenté comme téléchargé.
+fn hls_encryption_check(text: &str) -> Result<(), String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(attrs) = line.strip_prefix("#EXT-X-KEY:") {
+            let method = attrs
+                .split(',')
+                .find_map(|kv| kv.trim().strip_prefix("METHOD="))
+                .unwrap_or("NONE");
+            if method != "NONE" && !method.is_empty() {
+                return Err(format!(
+                    "flux HLS chiffré ({method}) : téléchargement non pris en charge pour cette source"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn fetch_bytes(client: &reqwest::Client, url: reqwest::Url, what: &str) -> Result<Vec<u8>, String> {
+    let resp = client
+        .get(url)
+        .header("Referer", BFF_REFERER)
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("{what}: {e}"))?;
+    let b = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("lecture {what} échouée: {e}"))?;
+    Ok(b.to_vec())
+}
+
+/// P5.12 : 2 essais par segment (les hébergeurs HLS lâchent régulièrement une
+/// requête isolée ; un échec isolé ne doit pas tuer tout le fichier).
+async fn fetch_segment(client: &reqwest::Client, seg_url: reqwest::Url) -> Result<Vec<u8>, String> {
+    let mut last = String::new();
+    for attempt in 1..=2 {
+        match fetch_bytes(client, seg_url.clone(), "segment").await {
+            Ok(b) => return Ok(b),
+            Err(e) => {
+                last = e;
+                if attempt == 1 {
+                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                }
+            }
+        }
+    }
+    Err(format!("segment échoué après 2 essais: {last}"))
 }
 
 #[tauri::command]
@@ -302,89 +674,159 @@ pub async fn download_hls_start(
         downloaded_bytes: 0,
         total_bytes: 0,
         done: false,
+        paused: false,
         error: None,
     };
     let reg = registry();
     reg.lock().await.insert(status.name.clone(), status.clone());
+    let ctl = Arc::new(std::sync::AtomicBool::new(false));
+    controls().lock().await.insert(status.name.clone(), ctl.clone());
+    resume_map().lock().await.insert(
+        status.name.clone(),
+        ResumeInfo { path: path.clone(), url: url.clone(), bytes: 0, segments_done: 0, is_hls: true },
+    );
     let display = path.display().to_string();
+    let key = status.name.clone();
     tokio::spawn(async move {
-        let _ = run_hls_download(url, path, reg).await;
+        let outcome = run_hls_download_resumed(url, path, reg.clone(), ctl, key.clone(), 0).await;
+        finish_download(&key, outcome, reg, true).await;
     });
 
     log::info!("download HLS démarré (app-only) : → {}", display);
     Ok(status)
 }
 
-async fn run_hls_download(url: String, path: PathBuf, reg: Registry) -> Result<(), String> {
-    let key = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let client = hls_client()?;
-    let (media_url, playlist) = hls_media_playlist(&client, reqwest::Url::parse(&url).map_err(|e| e.to_string())?).await?;
-    let segments = hls_segments(&playlist);
+/// P5.12 : une seule implémentation pour démarrage ET reprise —
+/// `segments_done` segments (téléchargés lors d'une session précédente) sont
+/// sautés et l'écriture reprend en APPEND sur le fichier partiel.
+async fn run_hls_download_resumed(
+    url: String,
+    path: PathBuf,
+    reg: Registry,
+    ctl: Arc<std::sync::AtomicBool>,
+    key: String,
+    segments_done: usize,
+) -> Outcome {
+    let client = match hls_client() {
+        Ok(c) => c,
+        Err(e) => return Outcome::Failed { written: 0, error: e },
+    };
+    let parsed_url = match reqwest::Url::parse(&url) {
+        Ok(u) => u,
+        Err(e) => return Outcome::Failed { written: 0, error: e.to_string() },
+    };
+    let (media_url, playlist) = match hls_media_playlist(&client, parsed_url).await {
+        Ok(v) => v,
+        Err(e) => return Outcome::Failed { written: 0, error: e },
+    };
+    if let Err(e) = hls_encryption_check(&playlist) {
+        return Outcome::Failed { written: 0, error: e };
+    }
+    let (init_uri, segments) = hls_parse_media(&playlist);
     if segments.is_empty() {
-        return Err("playlist HLS sans segment".into());
+        return Outcome::Failed { written: 0, error: "playlist HLS sans segment".into() };
     }
     let total_segments = segments.len();
     log::info!("HLS : {total_segments} segments détectés pour {}", media_url.as_str());
+    if segments_done >= total_segments {
+        return Outcome::Failed { written: 0, error: "reprise HLS incohérente (playlist plus courte qu'avant la pause) — relancez le téléchargement".into() };
+    }
 
-    let mut file = tokio::fs::File::create(&path).await.map_err(|e| e.to_string())?;
+    // Segments déjà écrits lors d'une session précédente → on écrit en APPEND.
+    let resuming = segments_done > 0;
+    let open = if resuming {
+        tokio::fs::OpenOptions::new().append(true).open(&path).await
+    } else {
+        tokio::fs::File::create(&path).await
+    };
+    let mut file = match open {
+        Ok(f) => f,
+        Err(e) => return Outcome::Failed { written: 0, error: format!("ouverture fichier: {e}") },
+    };
+
     let mut written: u64 = 0;
-    let mut done_segments: usize = 0;
+    let mut done_segments: usize = segments_done;
     let mut last_ping = std::time::Instant::now();
 
-    let result: Result<(), String> = async {
-        for seg in &segments {
-            let seg_url = hls_resolve(&media_url, seg).ok_or_else(|| format!("segment invalide: {seg}"))?;
-            let bytes = client
-                .get(seg_url)
-                .header("Referer", "https://netfly-pwa-temp-production.up.railway.app/")
-                .timeout(std::time::Duration::from_secs(60))
-                .send()
-                .await
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| format!("segment échoué: {e}"))?
-                .bytes()
-                .await
-                .map_err(|e| format!("lecture segment échouée: {e}"))?;
-            file.write_all(&bytes).await.map_err(|e| e.to_string())?;
-            written += bytes.len() as u64;
-            done_segments += 1;
-            if last_ping.elapsed().as_millis() >= 500 {
-                last_ping = std::time::Instant::now();
-                let mut map = reg.lock().await;
-                if let Some(s) = map.get_mut(&key) {
-                    s.downloaded_bytes = written;
-                    // total_bytes = estimation par segment-moyen × total (la
-                    // vraie taille n'est connue qu'en fin de flux HLS).
-                    if done_segments > 0 {
-                        s.total_bytes = (written / done_segments as u64) * total_segments as u64;
+    // Segment d'initialisation (#EXT-X-MAP, conteneurs fMP4) : écrit UNE fois,
+    // tout au début du fichier — sans lui le .ts/fMP4 est illisible.
+    if !resuming {
+        if let Some(init) = &init_uri {
+            let init_url = match hls_resolve(&media_url, init) {
+                Some(u) => u,
+                None => return Outcome::Failed { written: 0, error: format!("segment d'initialisation invalide: {init}") },
+            };
+            match fetch_bytes(&client, init_url, "segment d'initialisation").await {
+                Ok(bytes) => {
+                    if let Err(e) = file.write_all(&bytes).await {
+                        return Outcome::Failed { written: 0, error: format!("écriture init: {e}") };
                     }
+                    written += bytes.len() as u64;
                 }
+                Err(e) => return Outcome::Failed { written: 0, error: e },
             }
         }
-        file.flush().await.map_err(|e| e.to_string())?;
-        Ok(())
     }
-    .await;
 
-    {
-        let mut map = reg.lock().await;
-        if let Some(s) = map.get_mut(&key) {
-            s.downloaded_bytes = written;
-            if result.is_ok() { s.total_bytes = written; }
-            match &result {
-                Ok(()) => s.done = true,
-                Err(e) => {
-                    s.done = true;
-                    s.error = Some(e.clone());
+    let mut result: Outcome;
+    loop {
+        if ctl.load(std::sync::atomic::Ordering::Relaxed) {
+            // Pause : le nombre de segments écrits est mémorisé pour la reprise.
+            {
+                let mut rm = resume_map().lock().await;
+                if let Some(info) = rm.get_mut(&key) {
+                    info.segments_done = done_segments;
+                }
+            }
+            // Estimation cohérente avec l'affichage (segment-moyen × total).
+            let est = (written / done_segments.max(1) as u64) * total_segments as u64;
+            result = Outcome::Paused { written, total: est };
+            break;
+        }
+        let Some(seg) = segments.get(done_segments) else {
+            result = Outcome::Completed { written, total: written };
+            break;
+        };
+        let seg_url = match hls_resolve(&media_url, seg) {
+            Some(u) => u,
+            None => {
+                result = Outcome::Failed { written, error: format!("segment invalide: {seg}") };
+                break;
+            }
+        };
+        let bytes = match fetch_segment(&client, seg_url).await {
+            Ok(b) => b,
+            Err(e) => {
+                result = Outcome::Failed { written, error: e };
+                break;
+            }
+        };
+        if let Err(e) = file.write_all(&bytes).await {
+            result = Outcome::Failed { written, error: format!("écriture segment: {e}") };
+            break;
+        }
+        written += bytes.len() as u64;
+        done_segments += 1;
+        if last_ping.elapsed().as_millis() >= 500 {
+            last_ping = std::time::Instant::now();
+            let mut map = reg.lock().await;
+            if let Some(s) = map.get_mut(&key) {
+                s.downloaded_bytes = written;
+                // total_bytes = estimation par segment-moyen × total (la
+                // vraie taille n'est connue qu'en fin de flux HLS).
+                if done_segments > 0 {
+                    s.total_bytes = (written / done_segments as u64) * total_segments as u64;
                 }
             }
         }
     }
-    if let Err(e) = &result {
-        let _ = tokio::fs::remove_file(&path).await;
-        log::warn!("download HLS échoué : {} ({})", key, e);
-    } else {
-        log::info!("download HLS terminé : {} ({} octets, {total_segments} segments)", key, written);
+
+    // Mémoire de reprise : segments écrits (HLS) — pour download_resume.
+    {
+        let mut rm = resume_map().lock().await;
+        if let Some(info) = rm.get_mut(&key) {
+            info.segments_done = done_segments;
+        }
     }
     result
 }

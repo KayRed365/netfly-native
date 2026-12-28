@@ -259,6 +259,8 @@ pub fn run() {
             torrent::torrent_resume,
             downloads_http::download_start,
             downloads_http::download_status,
+            downloads_http::download_pause,
+            downloads_http::download_resume,
             downloads_http::download_hls_start,
             player::mpv_play,
             player::play_with_audio,
