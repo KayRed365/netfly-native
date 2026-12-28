@@ -32,6 +32,52 @@ use crate::AppState;
 type TorrentHandle = Arc<ManagedTorrent>;
 type Handles = Arc<AsyncMutex<HashMap<String, TorrentHandle>>>;
 
+/* ------------------------------------------------------------------ */
+/* P5.10 B-2 — registre my-torrents.json                                */
+/*                                                                      */
+/* Les fichiers du torrent n'apparaissent dans Downloads qu'au premier   */
+/* octet écrit (pré-allocation librqbit) : avant ce fix, « Télécharger */
+/* → rien ne se passait » tant que le disque restait vide. Le registre   */
+/* <AppData>/Netfly/my-torrents.json (objet {id → entrée}) est écrit     */
+/* IMMÉDIATEMENT à chaque torrent_add et lu par downloads_list pour      */
+/* afficher l'entrée avec une barre indéterminée honnête.               */
+/* ------------------------------------------------------------------ */
+
+fn my_torrents_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("my-torrents.json")
+}
+
+fn read_my_torrents(data_dir: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(my_torrents_path(data_dir))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn write_my_torrent(data_dir: &std::path::Path, id: &str, entry: serde_json::Value) {
+    let mut map = read_my_torrents(data_dir);
+    map.insert(id.to_string(), entry);
+    if let Ok(s) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(my_torrents_path(data_dir), s);
+        log::info!("my-torrents.json : entrée {id} inscrite");
+    }
+}
+
+fn remove_my_torrent(data_dir: &std::path::Path, id: &str) -> bool {
+    let mut map = read_my_torrents(data_dir);
+    if map.remove(id).is_some() {
+        if let Ok(s) = serde_json::to_string_pretty(&map) {
+            let _ = std::fs::write(my_torrents_path(data_dir), s);
+        }
+        return true;
+    }
+    false
+}
+
 pub struct TorrentEngine {
     pub session: Arc<Session>,
     pub download_dir: PathBuf,
@@ -157,6 +203,24 @@ pub async fn torrent_add(
     let id = id.to_string();
     let name = handle.name();
     handles.lock().await.insert(id.clone(), handle);
+
+    // P5.10 B-2 : inscription IMMÉDIATE dans my-torrents.json — l'entrée
+    // apparaît dans Téléchargements avant même le premier octet écrit.
+    write_my_torrent(
+        &data_dir,
+        &id,
+        serde_json::json!({
+            "id": id.clone(),
+            "magnet": source,
+            "title": name.clone(),
+            "added_ms": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0),
+            "status": "downloading",
+            "progress": 0.0,
+        }),
+    );
 
     Ok(TorrentLaunch {
         stream_url: format!("http://127.0.0.1:{port}/torrents/{id}/stream/0"),
@@ -421,12 +485,22 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
 /// Un SEUL dossier : <AppData>/Netfly/Downloads — invisible de la galerie
 /// système, aucun export, aucune partage. Le nom de fichier EST le titre
 /// (le moteur librqbit écrit le fichier principal du torrent).
+/// P5.10 B-2 : les torrents ACTIFS (registre my-torrents.json) sont fusionnés
+/// avec les fichiers — l'entrée apparaît avant le premier octet écrit.
 #[derive(Debug, Serialize)]
 pub struct DownloadEntry {
     pub name: String,
     pub size_bytes: u64,
     pub path: String,
     pub added_ms: i64,
+    // P5.10 B-2 : champs des entrées TORRENT (absents des fichiers —
+    // skip_serializing_if garde le JSON compatible avec l'UI existante).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_torrent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magnet: Option<String>,
 }
 
 #[tauri::command]
@@ -459,8 +533,29 @@ pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<DownloadEntry>,
                 size_bytes: meta.len(),
                 path: path.to_string_lossy().to_string(),
                 added_ms,
+                is_torrent: None,
+                status: None,
+                magnet: None,
             });
         }
+    }
+    // P5.10 B-2 : fusion du registre my-torrents.json (torrents actifs).
+    // path = « torrent:<id> » — la suppression passe par le même identifiant.
+    for (tid, v) in read_my_torrents(&data_dir) {
+        let title = v
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Torrent")
+            .to_string();
+        out.push(DownloadEntry {
+            name: format!("[Torrent] {title}"),
+            size_bytes: 0,
+            path: format!("torrent:{tid}"),
+            added_ms: v.get("added_ms").and_then(|x| x.as_i64()).unwrap_or(0),
+            is_torrent: Some(true),
+            status: v.get("status").and_then(|x| x.as_str()).map(String::from),
+            magnet: v.get("magnet").and_then(|x| x.as_str()).map(String::from),
+        });
     }
     out.sort_by(|a, b| b.added_ms.cmp(&a.added_ms));
     Ok(out)
@@ -477,6 +572,12 @@ pub async fn downloads_delete(app: tauri::AppHandle, name: String) -> Result<boo
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir: {e}"))?;
+    // P5.10 B-2 : entrée TORRENT (« torrent:<id> ») → retire l'entrée du
+    // registre my-torrents.json (pas de fichier disque à supprimer — les
+    // fichiers déjà écrits restent listés à part).
+    if let Some(id) = name.strip_prefix("torrent:") {
+        return Ok(remove_my_torrent(&data_dir, id));
+    }
     let path = data_dir.join("Downloads").join(&name);
     if !path.exists() {
         return Ok(false);
