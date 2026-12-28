@@ -76,9 +76,27 @@ fn main() {
                 // torrent + lecture
                 "torrent_add",
                 "torrent_stream_url",
+                "torrent_files",
+                "torrent_update_files",
                 "mpv_play",
                 "play_with_audio",
                 "probe_audio_tracks",
+                // P5.10 B-2 : téléchargements app-only. Les commandes existaient
+                // côté Rust (invoke_handler) ET côté capabilities/default.json
+                // mais étaient ABSENTES de CE manifeste : tauri-build ne
+                // générait PAS allow-downloads-list / allow-downloads-delete /
+                // allow-download-start / allow-download-status → capability
+                // invalide (« unknown permission ») → build-apk #286/#287
+                // rouge le 28/12.
+                "downloads_list",
+                "downloads_delete",
+                "download_start",
+                "download_status",
+                // P5.7 (9186930) : purge_cache était enregistré dans
+                // invoke_handler mais absent d'ICI → « Vider le cache » depuis
+                // la PWA distante était rejeté à l'invocation (bug latent
+                // découvert le 28/12 en corrigeant B-2).
+                "purge_cache",
             ])),
     )
     .expect("tauri-build failed");
