@@ -18,17 +18,38 @@ pub struct JvmBridge { data_dir: PathBuf, bridge_jar: PathBuf, bundled_jre: Opti
     /// engendrait respawn sur respawn (fenêtre console à chaque fois avant le
     /// fix CREATE_NO_WINDOW, et un boot JVM = CPU saturé, ce qui affamait le
     /// renderer WebView → vidéo 2 fps constatée). 3 boots en 60 s => pause 30 s.
-    starts_window: Vec<std::time::Instant> }
+    starts_window: Vec<std::time::Instant>,
+    /// Phase 5.11 (P0-5) — échec DÉFINITIF : après 3 démarrages ratés (ou un
+    /// jar introuvable), PLUS AUCUN respawn. Les logs PowerShell de l'utilisateur
+    /// montraient 12+ « ClassNotFoundException: ai.netfly.bridge.NetflyBridge »
+    /// = 12+ spawns ratés au boot (un par requête PWA). Désormais : 3 essais
+    /// max, puis UN message clair (log + événement `jvm-bridge-dead` pour le
+    /// toast PWA) et plus rien — fini le spam silencieux.
+    app: AppHandle, boot_failures: u32, definitive: bool }
+
+/// Classe principale du pont — spawnee en forme CLASSPATH explicite
+/// (`java -cp <jar> ai.netfly.bridge.NetflyBridge`) et non plus `java -jar` :
+/// un manifeste Main-Class écrasé/cassé dans le fat-jar ne peut plus produire
+/// le « ClassNotFoundException: ai.netfly.bridge.NetflyBridge » observé sur
+/// EXE (logs PowerShell 5.11). Un seul classpath = un seul chemin.
+const BRIDGE_MAIN_CLASS: &str = "ai.netfly.bridge.NetflyBridge";
 impl JvmBridge {
     pub fn new(app: &AppHandle, data_dir: PathBuf) -> Self {
         let bridge_jar = app.path().resolve("resources/jvm-bridge.jar", tauri::path::BaseDirectory::Resource).unwrap_or_else(|_| data_dir.join("jvm-bridge.jar"));
         let bundled_jre = app.path().resolve("resources/jre", tauri::path::BaseDirectory::Resource).ok().filter(|path| path.exists());
-        Self { data_dir, bridge_jar, bundled_jre, child: None, stdin: None, stdout: None, starts_window: Vec::new() }
+        Self { data_dir, bridge_jar, bundled_jre, child: None, stdin: None, stdout: None, starts_window: Vec::new(), app: app.clone(), boot_failures: 0, definitive: false }
     }
     fn java_binary(&self) -> PathBuf { if let Some(jre) = &self.bundled_jre { let candidate = jre.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" }); if candidate.exists() { return candidate; } } PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }) }
     async fn ensure_started(&mut self) -> Result<(), String> {
+        if self.definitive { return Err(self.definitive_error()); }
         if let Some(child) = self.child.as_mut() { match child.try_wait() { Ok(None) => return Ok(()), Ok(Some(status)) => log::warn!("pont JVM terminé ({status}); redémarrage"), Err(error) => log::warn!("état du pont JVM illisible ({error}); redémarrage") } self.child=None; self.stdin=None; self.stdout=None; }
-        if !self.bridge_jar.exists() { return Err(format!("jvm-bridge.jar not found at {}", self.bridge_jar.display())); }
+        if !self.bridge_jar.exists() {
+            // Un jar ABSENT ne peut pas se réparer tout seul (il vient de
+            // l'installateur) : échec définitif immédiat — un seul message,
+            // zéro respawn en boucle (la 12× ClassNotFoundException du P0-5).
+            self.note_definitive(format!("NetflyBridge.jar introuvable à {}", self.bridge_jar.display()));
+            return Err(self.definitive_error());
+        }
         let now = std::time::Instant::now();
         self.starts_window.retain(|t| now.duration_since(*t).as_secs() < 60);
         if self.starts_window.len() >= 3 {
@@ -43,18 +64,75 @@ impl JvmBridge {
         // (E0716/E0596 vus en CI le 26/12).
         let java = self.java_binary();
         let mut cmd = Command::new(&java);
-        cmd.arg("-jar").arg(&self.bridge_jar).current_dir(&self.data_dir)
+        // Forme CLASSPATH explicite (P0-5 étape 2) : `java -cp <jar> <Main>` —
+        // plus de dépendance au manifeste du fat-jar. Un seul chemin de jar,
+        // aucun séparateur `;`/`:` à gérer (classpath mono-entrée).
+        log::info!("[jvm] démarrage du pont : {} -cp {} {}", java.display(), self.bridge_jar.display(), BRIDGE_MAIN_CLASS);
+        cmd.arg("-cp").arg(&self.bridge_jar).arg(BRIDGE_MAIN_CLASS).current_dir(&self.data_dir)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         #[cfg(windows)]
         { cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW (P0-5)
-        let mut child = cmd.spawn().map_err(|e| format!("could not start JVM bridge ({}): {e}", java.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.note_failure(format!("spawn impossible ({}): {e}", java.display()));
+                return Err(format!("could not start JVM bridge ({}): {e}", java.display()));
+            }
+        };
         self.stdin=Some(child.stdin.take().ok_or("JVM bridge stdin unavailable")?); self.stdout=Some(BufReader::new(child.stdout.take().ok_or("JVM bridge stdout unavailable")?)); self.child=Some(child); Ok(())
     }
     async fn reset_process(&mut self) { if let Some(child)=self.child.as_mut(){let _=child.kill().await;} self.child=None;self.stdin=None;self.stdout=None; }
+
+    /// Un échange JVM a RÉUSSI : la machine à échecs repart de zéro.
+    fn note_success(&mut self) { self.boot_failures = 0; }
+
+    /// Un échange a échoué (spawn mort, stdout fermé…) — comptabilise l'essai.
+    /// 3 échecs consécutifs = échec DÉFINITIF : un seul message clair
+    /// (log + événement `jvm-bridge-dead` → toast PWA), plus AUCUN respawn.
+    fn note_failure(&mut self, why: String) {
+        if self.definitive { return; }
+        self.boot_failures += 1;
+        log::error!("[jvm] échec du pont {}/3 : {}", self.boot_failures, why);
+        if self.boot_failures >= 3 { self.note_definitive(why); }
+    }
+
+    /// Verrouille l'état définitif et diffuse l'information UNE fois.
+    fn note_definitive(&mut self, why: String) {
+        if self.definitive { return; }
+        self.definitive = true;
+        log::error!("[jvm] ÉCHEC DÉFINITIF : {} — les extracteurs CloudStream sont désactivés sur cette installation. Réinstallez l'application (le jar vient de l'installateur : {}).", why, self.bridge_jar.display());
+        let payload = serde_json::json!({
+            "path": self.bridge_jar.display().to_string(),
+            "reason": why,
+            "hint": "Extracteurs CloudStream indisponibles sur cette installation. Réinstallez l'application.",
+        });
+        let _ = self.app.emit("jvm-bridge-dead", payload);
+    }
+
+    fn definitive_error(&self) -> String {
+        format!("[jvm] pont JVM indisponible (échec définitif) : {} — réinstallez l'application", self.bridge_jar.display())
+    }
+
     async fn write_request(&mut self, request:&Value)->Result<(),String>{ self.ensure_started().await?; let mut line=serde_json::to_vec(request).map_err(|e|e.to_string())?;line.push(b'\n');let stdin=self.stdin.as_mut().ok_or("JVM bridge stdin unavailable")?;stdin.write_all(&line).await.map_err(|e|format!("write to JVM bridge failed: {e}"))?;stdin.flush().await.map_err(|e|format!("flush JVM bridge failed: {e}")) }
-    async fn read_message(&mut self)->Result<Value,String>{let stdout=self.stdout.as_mut().ok_or("JVM bridge stdout unavailable")?;let mut line=String::new();let n=stdout.read_line(&mut line).await.map_err(|e|format!("read from JVM bridge failed: {e}"))?;if n==0{return Err("JVM bridge closed stdout unexpectedly".into());}serde_json::from_str(line.trim_end()).map_err(|e|format!("malformed JVM bridge response: {e}"))}
+    async fn read_message(&mut self)->Result<Value,String>{let stdout=self.stdout.as_mut().ok_or("JVM bridge stdout unavailable")?;let mut line=String::new();let n=stdout.read_line(&mut line).await.map_err(|e|e.to_string())?;if n==0{return Err("JVM bridge closed stdout unexpectedly".into());}serde_json::from_str(line.trim_end()).map_err(|e|format!("malformed JVM bridge response: {e}"))}
     async fn send_once(&mut self,request:&Value)->Result<BridgeResponse,String>{self.write_request(request).await?;loop{let message=self.read_message().await?;if message.get("event").is_some(){continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
-    async fn send(&mut self,request:Value)->Result<BridgeResponse,String>{match self.send_once(&request).await{Ok(r)=>Ok(r),Err(first)=>{log::warn!("requête pont JVM en échec ({first}); nouvel essai");self.reset_process().await;self.send_once(&request).await.map_err(|second|format!("{first}; retry failed: {second}"))}}}
+    async fn send(&mut self,request:Value)->Result<BridgeResponse,String>{
+        if self.definitive { return Err(self.definitive_error()); }
+        match self.send_once(&request).await {
+            Ok(r) => { self.note_success(); Ok(r) }
+            Err(first) => {
+                log::warn!("requête pont JVM en échec ({first}); nouvel essai");
+                self.reset_process().await;
+                match self.send_once(&request).await {
+                    Ok(r) => { self.note_success(); Ok(r) }
+                    Err(second) => {
+                        self.note_failure(format!("{first}; retry failed: {second}"));
+                        Err(format!("{first}; retry failed: {second}"))
+                    }
+                }
+            }
+        }
+    }
     async fn send_streamed(&mut self,request:Value,app:&AppHandle)->Result<BridgeResponse,String>{self.write_request(&request).await?;loop{let message=self.read_message().await?;if let Some(event)=message.get("event").and_then(Value::as_str){let _=app.emit("cloudstream-search-result",message.clone());log::debug!("événement de recherche CloudStream diffusé : {event}");continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
 }
 
