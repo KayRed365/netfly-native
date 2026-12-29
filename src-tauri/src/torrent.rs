@@ -180,7 +180,10 @@ pub async fn torrent_resume(
 #[tauri::command]
 pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<eng::DownloadEntry>, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
-    let state_guard = app.state::<AppState>().torrents.lock().await;
+    // Lier le State à une variable : le temporaire de app.state() serait
+    // libéré en fin d'instruction (E0716 — signalé par la CI Linux).
+    let app_state = app.state::<AppState>();
+    let state_guard = app_state.torrents.lock().await;
     match state_guard.as_ref() {
         Some(engine) => Ok(engine.list_downloads(&data_dir)),
         None => Ok(eng::Engine::list_downloads_standalone(&data_dir)),
@@ -193,7 +196,8 @@ pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<eng::DownloadEn
 #[tauri::command]
 pub async fn downloads_delete(app: tauri::AppHandle, name: String) -> Result<bool, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
-    let state_guard = app.state::<AppState>().torrents.lock().await;
+    let app_state = app.state::<AppState>();
+    let state_guard = app_state.torrents.lock().await;
     match state_guard.as_ref() {
         Some(engine) => engine.delete_download(&data_dir, &name).await,
         // Sans moteur démarré : rien d'actif à arrêter — retrait JSON/fichier.
