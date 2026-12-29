@@ -22,7 +22,11 @@ public final class NetflyBridge {
         System.setOut(diagnostics);
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         PluginLoader.warmUp();
-        log("NetflyBridge ready");
+        // PID sur stderr uniquement : le protocole stdout reste du JSONL pur.
+        // Le pid permet de corréler, côté Rust, chaque (re)démarrage avec les
+        // octets effectivement reçus (phase 5.13 OBJECTIF 2).
+        log("NetflyBridge ready (pid=" + ProcessHandle.current().pid()
+                + ", protocol=JSONL-on-stdout, diagnostics=stderr)");
         String line;
         while (ALIVE.get() && (line = in.readLine()) != null) {
             if (!line.isBlank()) PROTOCOL_OUT.println(handleRequest(line));
@@ -48,7 +52,18 @@ public final class NetflyBridge {
             };
             if (!result.has("id") && id != null) result.addProperty("id", id);
             return GSON.toJson(result);
-        } catch (Exception ex) { return GSON.toJson(error(null, "INTERNAL", ex.getMessage(), stackTrace(ex))); }
+        } catch (Throwable ex) {
+            // Throwable, pas seulement Exception : sur le JRE jlink embarqué,
+            // une classe manquante (module absent, ex. jdk.crypto.ec) produit
+            // un NoClassDefFoundError — un Error, pas une Exception. Avant ce
+            // correctif l'Error sortait de main(), TUAIT le processus et
+            // déclenchait le cycle redémarrage ×3 -> échec définitif ->
+            // extracteurs désactivés. Désormais l'erreur voyage dans
+            // l'enveloppe {ok:false} et le pont SURVIT.
+            String msg = ex.getClass().getName()
+                    + (ex.getMessage() != null ? ": " + ex.getMessage() : "");
+            return GSON.toJson(error(null, "INTERNAL", msg, stackTrace(ex)));
+        }
     }
 
     private static JsonObject handleHealth() {
@@ -143,6 +158,14 @@ public final class NetflyBridge {
         JsonObject o = new JsonObject(); o.addProperty("ok", false); if (id != null) o.addProperty("id", id); o.add("error", err); return o;
     }
     private static String opt(JsonObject o, String key) { return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsString() : null; }
-    private static String stackTrace(Throwable t) { StringWriter sw = new StringWriter(); t.printStackTrace(new PrintWriter(sw)); return sw.toString(); }
+    private static String stackTrace(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        String s = sw.toString();
+        // Un NoClassDefFoundError caché au fond d'une coroutine okhttp peut
+        // produire des centaines de frames : plafonner l'enveloppe pour que la
+        // ligne du protocole reste raisonnable.
+        return s.length() > 8000 ? s.substring(0, 8000) + "...[truncated]" : s;
+    }
     static void log(String msg) { System.err.println("[NetflyBridge] " + msg); }
 }

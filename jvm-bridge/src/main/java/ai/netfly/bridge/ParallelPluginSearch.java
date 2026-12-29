@@ -83,6 +83,30 @@ final class ParallelPluginSearch {
         String provider = string(plugin, "provider");
         String label = string(plugin, "name");
         if (label == null || label.isBlank()) label = path;
+        // Phase 5.13 : le PWA desktop n'envoie que {pluginPath, name}
+        // (native-sources.ts) — className ABSENT. Avant ce correctif on
+        // appelait PluginExecutor.search(path, null, ...) -> loadClass(null)
+        // -> NullPointerException -> TOUTE recherche desktop renvoyait 0
+        // résultat (et le cache ne retenait que les ok, donc l'échec
+        // répétait à chaque frappe). Retomber sur le manifest.json du .cs3,
+        // exactement comme le fait handleSearch pour l'action "search".
+        if (path == null || path.isBlank()) {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("ok", false);
+            value.put("stage", "load");
+            value.put("error", "searchMany plugin entry without pluginPath");
+            value.put("results", Collections.emptyList());
+            return value;
+        }
+        if (entry == null || entry.isBlank()) entry = PluginLoader.manifestClass(path);
+        if (entry == null || entry.isBlank()) {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("ok", false);
+            value.put("stage", "load");
+            value.put("error", "manifest.json has no pluginClassName: " + path);
+            value.put("results", Collections.emptyList());
+            return value;
+        }
         String key = sha256(path + "\n" + entry + "\n" + provider + "\n" + query.toLowerCase());
         CacheEntry cached = CACHE.get(key);
         if (cached != null && System.currentTimeMillis() - cached.createdAt < TTL_MS) {
