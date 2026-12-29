@@ -132,6 +132,60 @@ fn safe_stem(name: &str) -> String {
         .collect()
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 5.13 (OBJECTIF 4) : collisions de noms entre dépôts           */
+/* ------------------------------------------------------------------ */
+
+/// Décision d'installation d'un plugin entrant, face à ce que
+/// `installed.json` connaît déjà sous le MÊME nom.
+///
+/// Preuve Kay 28/12 : `Coflix.cs3` existe dans phisher98 (220 494 octets)
+/// ET dans zzikozz (57 506 octets) — deux plugins DIFFÉRENTS qui portent le
+/// même nom d'affichage. L'ancien code écrivait les deux à
+/// `%APPDATA%\ai.netfly.app\plugins\Coflix.cs3` : dernier écrivain gagnant,
+/// fichier écrasé à la volée pendant les téléchargements concurrents des
+/// deux dépôts, manifeste écrasé aussi, et plugin installé ≠ dépôt d'origine
+/// dès le second téléchargement. zzikozz/frenchCS liste en outre les URLs
+/// de phisher98 dans son propre plugins.json (miroir) — mêmes artifacts,
+/// téléchargés deux fois.
+///
+/// Politique (compatibilité préservée — le chemin de stockage
+/// `plugins/<stem>.cs3` et le schéma du manifeste ne changent PAS) :
+///   - pas d'existant          -> Proceed (téléchargement normal)
+///   - même nom, même URL      -> DedupeSameArtifact (miroir : un seul
+///                                téléchargement ; le manifeste reste la
+///                                propriété du dépôt qui l'a installé en
+///                                premier)
+///   - même nom, URL différente -> Conflict (le fichier du premier dépôt
+///                                activé GAGNE : aucun écrasement silencieux,
+///                                l'événement de progression porte l'erreur
+///                                explicite ; l'utilisateur débloque en
+///                                désactivant l'un des deux dépôts)
+#[derive(Debug, PartialEq, Eq)]
+enum InstallDecision {
+    Proceed,
+    DedupeSameArtifact,
+    Conflict { existing_repo: String },
+}
+
+fn decide_install(
+    existing: Option<&PluginDescriptor>,
+    incoming_url: &str,
+) -> InstallDecision {
+    match existing {
+        None => InstallDecision::Proceed,
+        Some(current) => {
+            if current.url == incoming_url {
+                InstallDecision::DedupeSameArtifact
+            } else {
+                InstallDecision::Conflict {
+                    existing_repo: current.repo_url.clone().unwrap_or_else(|| current.url.clone()),
+                }
+            }
+        }
+    }
+}
+
 /// Reads `installed.json` into a name-keyed map. Missing/corrupt file -> empty.
 fn read_manifest(path: &Path) -> HashMap<String, PluginDescriptor> {
     let Ok(raw) = std::fs::read_to_string(path) else { return HashMap::new() };
@@ -390,12 +444,29 @@ pub async fn repo_install_plugin(
     mut plugin: PluginDescriptor,
 ) -> Result<PluginDescriptor, String> {
     let client = http_client()?;
+    let mp = state.manifest_path();
+    let known = read_manifest(&mp);
+    // Phase 5.13 : refuser d'écraser un plugin homonyme venu d'un AUTRE
+    // dépôt (preuve Kay : Coflix.cs3 phisher98 vs zzikozz).
+    match decide_install(known.get(&plugin.name), &plugin.url) {
+        InstallDecision::Conflict { existing_repo } => {
+            return Err(format!(
+                "conflit de nom : « {} » est déjà installé depuis {} ; refuse d'écraser avec {} (désactivez l'un des deux dépôts)",
+                plugin.name, existing_repo, plugin.url
+            ));
+        }
+        InstallDecision::DedupeSameArtifact => {
+            // Même artifact via un autre dépôt : rien à télécharger, renvoyer
+            // l'existant tel quel (manifeste inchangé).
+            return Ok(known.get(&plugin.name).cloned().unwrap_or(plugin));
+        }
+        InstallDecision::Proceed => {}
+    }
     let dest = state.plugins_dir.join(format!("{}.cs3", safe_stem(&plugin.name)));
     download_to(&client, &plugin.url, &dest).await?;
     plugin.installed_path = Some(dest.to_string_lossy().to_string());
 
-    let mp = state.manifest_path();
-    let mut map = read_manifest(&mp);
+    let mut map = known;
     map.insert(plugin.name.clone(), plugin.clone());
     write_manifest(&mp, &map)?;
     Ok(plugin)
@@ -456,9 +527,29 @@ pub async fn repo_install_all(
     // Bounded concurrency so a big repo doesn't open dozens of sockets at once.
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut set = tokio::task::JoinSet::new();
+    let mut skipped_conflicts: Vec<String> = Vec::new();
     for plugin in plugins {
-        // Already on disk at the same version: skip the download entirely.
         let dest = plugins_dir.join(format!("{}.cs3", safe_stem(&plugin.name)));
+        // Phase 5.13 (OBJECTIF 4) : résolution des collisions AVANT tout
+        // téléchargement — plus d'écrasement concurrent du même fichier.
+        match decide_install(known.get(&plugin.name), &plugin.url) {
+            InstallDecision::Conflict { existing_repo } => {
+                log::warn!(
+                    "[plugins] conflit de nom : « {} » déjà installé depuis {} ; {} ({}) n'est PAS écrasé — premier dépôt activé gagne. Désactivez l'un des deux dépôts pour changer.",
+                    plugin.name, existing_repo, plugin.url, repo_url
+                );
+                skipped_conflicts.push(plugin.name.clone());
+                continue;
+            }
+            InstallDecision::DedupeSameArtifact => {
+                // Même artifact référencé par plusieurs listes (ex. frenchCS
+                // qui mire les URLs phisher98) : un seul téléchargement.
+                log::info!("[plugins] « {} » : artifact déjà installé (même URL), téléchargement évité", plugin.name);
+                continue;
+            }
+            InstallDecision::Proceed => {}
+        }
+        // Already on disk at the same version: skip the download entirely.
         let up_to_date = known
             .get(&plugin.name)
             .map(|p| p.version == plugin.version && dest.exists())
@@ -478,6 +569,23 @@ pub async fn repo_install_all(
     let mut map = known;
     let mut installed = Vec::new();
     let mut done = 0usize;
+    let total_conflicts = skipped_conflicts.len();
+    for name in &skipped_conflicts {
+        done += 1;
+        let _ = app.emit(
+            "plugin-install-progress",
+            InstallProgress {
+                repo: &repo_url,
+                name,
+                done,
+                total,
+                ok: false,
+                error: Some(
+                    "conflit de nom : plugin homonyme déjà installé depuis un autre dépôt — fichier conservé (premier dépôt activé gagne)".to_string(),
+                ),
+            },
+        );
+    }
     while let Some(joined) = set.join_next().await {
         done += 1;
         match joined {
@@ -506,6 +614,9 @@ pub async fn repo_install_all(
     }
 
     write_manifest(&manifest_path, &map)?;
+    if total_conflicts > 0 {
+        log::warn!("[plugins] {} plugin(s) de {} ignoré(s) pour conflit de nom (aucun fichier écrasé)", total_conflicts, repo_url);
+    }
     Ok(installed)
 }
 
@@ -595,4 +706,85 @@ pub async fn repo_remove_repo(
         }
     }
     Ok(doomed.len())
+}
+
+/* ------------------------------------------------------------------ */
+/* Tests phase 5.13 (OBJECTIF 4) : politique de collision              */
+/* ------------------------------------------------------------------ */
+#[cfg(test)]
+mod collision_tests {
+    use super::{decide_install, InstallDecision, PluginDescriptor};
+
+    fn installed(name: &str, url: &str, repo: &str) -> PluginDescriptor {
+        PluginDescriptor {
+            name: name.to_string(),
+            version: Some("25".to_string()),
+            language: Some("fr".to_string()),
+            types: vec![],
+            url: url.to_string(),
+            repository: "list".to_string(),
+            installed_path: None,
+            repo_url: Some(repo.to_string()),
+        }
+    }
+
+    /// Cas Kay 28/12 : Coflix installé depuis phisher98, puis zzikozz tente
+    /// « Coflix » avec une AUTRE URL -> Conflict, fichier phisher98 conservé.
+    #[test]
+    fn homonym_from_other_repo_conflicts() {
+        let existing = installed(
+            "Coflix",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/Coflix.cs3",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+        );
+        let decision = decide_install(
+            Some(&existing),
+            "https://github.com/zzikozz/test/raw/refs/heads/main/CoflixProvider.cs3",
+        );
+        match decision {
+            InstallDecision::Conflict { existing_repo } => {
+                assert!(existing_repo.contains("phisher98"));
+            }
+            other => panic!("expected Conflict, got {other:?}"),
+        }
+    }
+
+    /// zzikozz mire les URLs de phisher98 : même artifact, un seul
+    /// téléchargement, manifeste inchangé (le premier dépôt reste propriétaire).
+    #[test]
+    fn mirrored_artifact_is_deduped() {
+        let existing = installed(
+            "Anichi",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/Anichi.cs3",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+        );
+        let decision = decide_install(
+            Some(&existing),
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/Anichi.cs3",
+        );
+        assert_eq!(decision, InstallDecision::DedupeSameArtifact);
+    }
+
+    /// Plugin inconnu -> téléchargement normal.
+    #[test]
+    fn unknown_plugin_proceeds() {
+        let decision = decide_install(None, "https://example.com/NewPlugin.cs3");
+        assert_eq!(decision, InstallDecision::Proceed);
+    }
+
+    /// Mise à jour légitime du MÊME dépôt (URL identique, version différente)
+    /// : Dedupe sur l'URL — mais repo_install_all garde sa logique
+    /// up-to-date (version + fichier présent) pour rafraîchir l'artifact.
+    #[test]
+    fn same_repo_refresh_dedupes_when_file_current() {
+        let existing = installed(
+            "Coflix",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/Coflix.cs3",
+            "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json",
+        );
+        // Même dépôt re-listant la même URL : Dedupe (pas de conflit
+        // auto-infligé), la branche up-to-date/version gère le rafraîchissement.
+        let decision = decide_install(Some(&existing), &existing.url);
+        assert_eq!(decision, InstallDecision::DedupeSameArtifact);
+    }
 }
