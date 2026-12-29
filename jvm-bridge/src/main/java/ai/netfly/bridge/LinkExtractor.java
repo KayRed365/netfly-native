@@ -332,20 +332,39 @@ public final class LinkExtractor {
         List<Object> subs = new CopyOnWriteArrayList<>();
         try {
             Class<?> kt = Class.forName("com.lagradost.cloudstream3.utils.ExtractorApiKt", true, LinkExtractor.class.getClassLoader());
+            // Phase 5.13 : l'ANCIEN sélecteur prenait la PREMIÈRE méthode
+            // nommée loadExtractor à 4 paramètres JVM et l'appelait ensuite
+            // via SuspendCaller, qui ajoute une Continuation aux méthodes
+            // suspend — d'où « wrong number of arguments: 5 expected: 4 » sur
+            // CHAQUE extractUrl (reproduit 29/12 sur le jar réel). La
+            // variante suspend à 4 paramètres MÉTIER a une signature JVM de 5
+            // (4 + Continuation) : sélectionner en tenant compte du caractère
+            // suspend, et passer le bon nombre d'arguments pour chaque forme.
             Method m = null;
+            String variant = null;
+            boolean withReferer = false;
+            Method susp5 = null, plain4 = null, susp4 = null, plain3 = null;
             for (Method cand : kt.getDeclaredMethods()) {
                 if (!"loadExtractor".equals(cand.getName())) continue;
-                if (cand.getParameterTypes().length == 4) { m = cand; break; }
-                if (cand.getParameterTypes().length == 3 && m == null) m = cand;
+                boolean suspend = SuspendCaller.isSuspend(cand);
+                int n = cand.getParameterTypes().length;
+                if (suspend && n == 5 && susp5 == null) susp5 = cand;      // (url, referer, cb, subCb) + cont
+                else if (!suspend && n == 4 && plain4 == null) plain4 = cand;
+                else if (suspend && n == 4 && susp4 == null) susp4 = cand; // (url, cb, subCb) + cont
+                else if (!suspend && n == 3 && plain3 == null) plain3 = cand;
             }
+            if (susp5 != null) { m = susp5; variant = "suspend(url,referer,cb,subCb)+cont"; withReferer = true; }
+            else if (plain4 != null) { m = plain4; variant = "plain(url,referer,cb,subCb)"; withReferer = true; }
+            else if (susp4 != null) { m = susp4; variant = "suspend(url,cb,subCb)+cont"; }
+            else if (plain3 != null) { m = plain3; variant = "plain(url,cb,subCb)"; }
             if (m == null) { out.put("ok", false); out.put("error", "loadExtractor not found in the library"); return out; }
             ClassLoader loader = LinkExtractor.class.getClassLoader();
             Object subCb = callbackProxy(loader, subs, "subtitle");
             Object linkCb = callbackProxy(loader, links, "extractor");
             Object accepted;
-            if (m.getParameterTypes().length == 4) accepted = SuspendCaller.call(null, m, url, referer, subCb, linkCb);
+            if (withReferer) accepted = SuspendCaller.call(null, m, url, referer, subCb, linkCb);
             else accepted = SuspendCaller.call(null, m, url, subCb, linkCb);
-            out.put("extractorMethod", m.getParameterTypes().length + " params");
+            out.put("extractorMethod", variant);
             out.put("accepted", String.valueOf(accepted));
             List<Map<String, Object>> sources = describeLinks(links);
             out.put("links", sources);
