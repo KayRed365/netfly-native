@@ -36,7 +36,7 @@ export async function extractSupabaseConfig() {
       const page = await fetch(baseUrl, { redirect: 'follow' });
       if (!page.ok) throw new Error(`HTTP ${page.status}`);
       const html = await page.text();
-      const scripts = [...html.matchAll(/src=["']([^"']+\\.js)(?:\\?[^"']*)?["']/g)].map((m) => m[1]);
+      const scripts = [...html.matchAll(/src=["']([^"']+\.js)(?:\?[^"']*)?["']/g)].map((m) => m[1]);
       if (!scripts.length) throw new Error('aucun bundle JavaScript trouvé');
       let supabaseUrl = null;
       let anonKey = null;
@@ -50,8 +50,8 @@ export async function extractSupabaseConfig() {
         } catch {
           continue;
         }
-        supabaseUrl ||= js.match(/https:\\/\\/[a-z0-9-]+\\.supabase\\.co/)?.[0] || null;
-        const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\\.[A-Za-z0-9_-]{20,}?\\.[A-Za-z0-9_-]{20,}?)["']/);
+        supabaseUrl ||= js.match(/https:\/\/[a-z0-9-]+\.supabase\.co/)?.[0] || null;
+        const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\.[A-Za-z0-9_-]{20,}?\.[A-Za-z0-9_-]{20,}?)["']/);
         if (key && !anonKey) anonKey = key[1];
         if (supabaseUrl && anonKey) return { supabaseUrl, anonKey };
       }
