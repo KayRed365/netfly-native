@@ -171,6 +171,71 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: Redeploy every Railway production service
+        shell: bash
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${RAILWAY_TOKEN:-}" || { echo "::error::RAILWAY_TOKEN unavailable"; exit 1; }
+          echo "::add-mask::$RAILWAY_TOKEN"
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error, time
+          endpoint = "https://backboard.railway.com/graphql/v2"
+          token = os.environ["RAILWAY_TOKEN"]
+          project_id = "6e17d863-3f78-4812-b502-a6ddf2d6a8e0"
+
+          def gql(query, variables=None):
+              body = json.dumps({"query": query, "variables": variables or {}}).encode()
+              req = urllib.request.Request(endpoint, data=body, headers={
+                  "Authorization": token, "Content-Type": "application/json",
+                  "User-Agent": "NETFLY-Railway-Redeploy/1.0"
+              }, method="POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      result = json.loads(response.read())
+              except urllib.error.HTTPError as exc:
+                  raise RuntimeError(f"HTTP {exc.code}: {exc.read().decode('utf-8','replace')[:400]}")
+              if result.get("errors"):
+                  raise RuntimeError("; ".join(e.get("message","GraphQL error") for e in result["errors"]))
+              return result.get("data") or {}
+
+          q = """query Project($id: String!) {
+            project(id: $id) {
+              name
+              services { edges { node { id name } } }
+              environments { edges { node { id name } } }
+            }
+          }"""
+          project = gql(q, {"id": project_id}).get("project")
+          if not project: raise RuntimeError("Railway project not found")
+          envs = [e["node"] for e in project["environments"]["edges"]]
+          env = next((e for e in envs if (e.get("name") or "").lower()=="production"), None)
+          if not env: raise RuntimeError("Production environment not found")
+          services = [e["node"] for e in project["services"]["edges"]]
+          if not services: raise RuntimeError("No services returned; aborting")
+          print(f"Project {project['name']} / {env['name']} / {len(services)} services")
+          mutation = """mutation Redeploy($serviceId: String!, $environmentId: String!) {
+            serviceInstanceRedeploy(serviceId: $serviceId, environmentId: $environmentId)
+          }"""
+          failures = []
+          for service in services:
+              name, sid = service.get("name") or "(unnamed)", service.get("id")
+              try:
+                  result = gql(mutation, {"serviceId": sid, "environmentId": env["id"]})
+                  deployment = result.get("serviceInstanceRedeploy")
+                  if not deployment: raise RuntimeError("No deployment ID returned")
+                  print(f"REDEPLOY STARTED | {name} | {deployment}", flush=True)
+              except Exception as exc:
+                  failures.append(f"{name}: {str(exc)[:250]}")
+                  print(f"REDEPLOY FAILED | {name} | {str(exc)[:250]}", flush=True)
+              time.sleep(1)
+          print(f"Redeploy requests finished: {len(services)-len(failures)}/{len(services)} accepted")
+          if failures:
+              print("Failures: " + " || ".join(failures))
+              sys.exit(1)
+          PY
+
       - name: Probe public NETFLY production endpoints
         shell: bash
         run: |
