@@ -70,23 +70,42 @@ jobs:
           echo "Cloudflare token verification: HTTP $code; success=$ok"
           test "$code" = "200" && test "$ok" = "true"
 
-      - name: Diagnose Railway token and API response
+      - name: Verify Railway project token authentication
         shell: bash
         continue-on-error: true
         run: |
-          code="$(curl -sS --max-time 25 -o /tmp/railway.json -w '%{http_code}' -H "Authorization: Bearer $RAILWAY_TOKEN" -H "Content-Type: application/json" --data '{"query":"query { me { id name } }"}' https://backboard.railway.app/graphql/v2)"
-          echo "Railway HTTP status: $code"
+          code="$(curl -sS --max-time 25 -o /tmp/railway-project.json -w '%{http_code}' -H "Project-Access-Token: $RAILWAY_TOKEN" -H "Content-Type: application/json" --data '{"query":"query { projectToken { projectId environmentId } }"}' https://backboard.railway.com/graphql/v2)"
+          echo "Railway project-token HTTP status: $code"
           python3 - <<'PY'
           import json
-          d=json.load(open("/tmp/railway.json"))
-          print("Top-level response keys:", sorted(d.keys()) if isinstance(d,dict) else type(d).__name__)
+          d=json.load(open("/tmp/railway-project.json"))
           errors=d.get("errors",[]) if isinstance(d,dict) else []
-          for e in errors[:5]:
-              print("Railway GraphQL error:", str(e.get("message","unknown"))[:400])
+          for e in errors[:3]:
+              print("Railway project-token error:", str(e.get("message","unknown"))[:300])
           data=d.get("data") if isinstance(d,dict) else None
-          print("Data present:", data is not None)
-          if isinstance(data,dict):
-              print("Data fields:", sorted(data.keys()))
+          result=data.get("projectToken") if isinstance(data,dict) else None
+          print("Project token accepted:", bool(isinstance(result,dict) and result.get("projectId") and result.get("environmentId")))
+          if isinstance(result,dict):
+              print("Project ID present:", bool(result.get("projectId")))
+              print("Environment ID present:", bool(result.get("environmentId")))
+          PY
+          test "$code" = "200"
+
+      - name: Check Railway account-token fallback without exposing token
+        shell: bash
+        continue-on-error: true
+        run: |
+          code="$(curl -sS --max-time 25 -o /tmp/railway-account.json -w '%{http_code}' -H "Authorization: Bearer $RAILWAY_TOKEN" -H "Content-Type: application/json" --data '{"query":"query { me { id name } }"}' https://backboard.railway.com/graphql/v2)"
+          echo "Railway account-token HTTP status: $code"
+          python3 - <<'PY'
+          import json
+          d=json.load(open("/tmp/railway-account.json"))
+          errors=d.get("errors",[]) if isinstance(d,dict) else []
+          for e in errors[:3]:
+              print("Railway account-token error:", str(e.get("message","unknown"))[:300])
+          data=d.get("data") if isinstance(d,dict) else None
+          result=data.get("me") if isinstance(data,dict) else None
+          print("Account token accepted:", bool(isinstance(result,dict) and result.get("id")))
           PY
           test "$code" = "200"
 
