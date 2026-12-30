@@ -200,7 +200,26 @@ pub async fn torrent_preview(
             }).collect();
             Ok(TorrentPreview { name, files })
         }
-        AddTorrentResponse::Added(_, _) | AddTorrentResponse::AlreadyManaged(_, _) => {
+        AddTorrentResponse::AlreadyManaged(_, handle) => {
+            // list_only can return AlreadyManaged when the magnet is already
+            // active. Reuse its metadata without starting or changing a task.
+            let name = handle.name();
+            let files = handle
+                .with_metadata(|m| {
+                    m.file_infos
+                        .iter()
+                        .enumerate()
+                        .map(|(index, file)| TorrentFileInfo {
+                            index,
+                            name: file.relative_filename.display().to_string(),
+                            size_bytes: file.len,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|e| format!("torrent metadata not ready: {e:#}"))?;
+            Ok(TorrentPreview { name, files })
+        }
+        AddTorrentResponse::Added(_, _) => {
             Err("torrent preview unexpectedly started a download".into())
         }
     }
