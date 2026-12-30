@@ -74,6 +74,7 @@ fn main() {
                 "jvm_load_links",
                 "jvm_extract_url",
                 // torrent + lecture
+                "torrent_preview",
                 "torrent_add",
                 "torrent_stream_url",
                 "torrent_files",
