@@ -134,9 +134,28 @@ const run = async () => {
     await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
 
     // 4. Sélecteur de profil : notre unique profil, puis la navbar.
-    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
-    await profileCard.waitForDisplayed({ timeout: 60_000 });
-    await profileCard.click();
+    // Le markup du sélecteur de profil peut varier : ne pas dépendre d'un
+    // <span> précis. Chercher le bouton par classe + texte visible.
+    await browser.waitUntil(async () => browser.execute((name) => {
+      const card = [...document.querySelectorAll('button')].find((el) =>
+        String(el.className).includes('pf-card') && el.innerText.includes(name)
+      );
+      if (card) { card.click(); return true; }
+      return false;
+    }, account.profileName), {
+      timeout: 60_000,
+      timeoutMsg: 'Profil CI introuvable dans le sélecteur',
+    }).catch(async (error) => {
+      const diag = await browser.execute(() => ({
+        url: location.href, title: document.title,
+        root: !!document.querySelector('#root'),
+        appRoot: !!document.querySelector('[data-testid="app-root"]'),
+        text: (document.body?.innerText || '').slice(0, 1600),
+      })).catch(() => null);
+      console.error('[e2e-windows] DOM diagnostic:', JSON.stringify(diag));
+      throw error;
+    });
+    console.log('[e2e-windows] profil CI sélectionné via DOM');
     // navbar : le lien « Accueil » — nœud feuille unique (les 7 <a> du nav
     // violeraient le strict mode d'un sélecteur CSS multi-match).
     const navbar = await browser.$('(//*[contains(normalize-space(text()), "Accueil")])[1]', { strict: false });
