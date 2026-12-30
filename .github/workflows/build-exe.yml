@@ -97,26 +97,8 @@ jobs:
             node -e "const p=JSON.parse(process.argv[1]);if(p.ok!==true||p.result?.dex2jvmAvailable!==true)process.exit(1)" "$RESPONSE"
 
             echo "=== STEP: verify compact JRE includes working EC crypto provider ==="
-            cat > CryptoSmoke.java <<'JAVA'
-            import java.security.*;
-            public class CryptoSmoke {
-              public static void main(String[] args) throws Exception {
-                KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
-                generator.initialize(256);
-                KeyPair pair = generator.generateKeyPair();
-                Signature signer = Signature.getInstance("SHA256withECDSA");
-                signer.initSign(pair.getPrivate());
-                signer.update("netfly-jvm-smoke".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                byte[] signature = signer.sign();
-                signer.initVerify(pair.getPublic());
-                signer.update("netfly-jvm-smoke".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                if (!signer.verify(signature)) throw new IllegalStateException("ECDSA verification failed");
-                System.out.println("EC crypto provider OK");
-              }
-            }
-            JAVA
             mkdir -p crypto-smoke
-            "$JAVA_HOME/bin/javac" -d crypto-smoke CryptoSmoke.java
+            "$JAVA_HOME/bin/javac" -d crypto-smoke scripts/CryptoSmoke.java
             src-tauri/resources/jre/bin/java.exe "${JVM_FLAGS[@]}" -cp crypto-smoke CryptoSmoke
 
             # P5.12 P0 JVM — SONDE DE REPRODUCTION du bug « \\?\ » : la JVM ignore
