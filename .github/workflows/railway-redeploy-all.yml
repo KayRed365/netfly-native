@@ -1,0 +1,98 @@
+name: NETFLY - Redeploy all Railway production services
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/railway-redeploy-all.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  redeploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Redeploy every service in onyx-tv-temp production
+        shell: bash
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${RAILWAY_TOKEN:-}" || { echo "::error::RAILWAY_TOKEN unavailable"; exit 1; }
+          echo "::add-mask::$RAILWAY_TOKEN"
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error, time
+
+          ENDPOINT = "https://backboard.railway.com/graphql/v2"
+          TOKEN = os.environ["RAILWAY_TOKEN"]
+          PROJECT_ID = "6e17d863-3f78-4812-b502-a6ddf2d6a8e0"
+
+          def gql(query, variables=None):
+              body = json.dumps({"query": query, "variables": variables or {}}).encode()
+              headers = {
+                  "Authorization": TOKEN,
+                  "Content-Type": "application/json",
+                  "User-Agent": "NETFLY-Railway-Redeploy/1.0",
+              }
+              req = urllib.request.Request(ENDPOINT, data=body, headers=headers, method="POST")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      result = json.loads(response.read())
+              except urllib.error.HTTPError as exc:
+                  raise RuntimeError(f"Railway HTTP {exc.code}: {exc.read().decode('utf-8','replace')[:500]}")
+              if result.get("errors"):
+                  raise RuntimeError("; ".join(e.get("message", "GraphQL error") for e in result["errors"]))
+              return result.get("data") or {}
+
+          query = """
+          query Project($id: String!) {
+            project(id: $id) {
+              name
+              services { edges { node { id name } } }
+              environments { edges { node { id name } } }
+            }
+          }
+          """
+          project = gql(query, {"id": PROJECT_ID}).get("project")
+          if not project:
+              raise RuntimeError("Target Railway project not found or inaccessible")
+          envs = [e["node"] for e in project["environments"]["edges"]]
+          production = next((e for e in envs if e.get("name", "").lower() == "production"), None)
+          if not production:
+              raise RuntimeError("Production environment not found")
+          services = [e["node"] for e in project["services"]["edges"]]
+          if not services:
+              raise RuntimeError("No services returned; refusing an empty redeploy")
+          print(f"Project: {project['name']} | Environment: {production['name']} | Services found: {len(services)}", flush=True)
+
+          mutation = """
+          mutation Redeploy($serviceId: String!, $environmentId: String!) {
+            serviceInstanceRedeploy(serviceId: $serviceId, environmentId: $environmentId)
+          }
+          """
+          started = []
+          failures = []
+          for service in services:
+              name, sid = service.get("name") or "(unnamed)", service.get("id")
+              if not sid:
+                  failures.append(f"{name}: missing service ID")
+                  continue
+              try:
+                  data = gql(mutation, {"serviceId": sid, "environmentId": production["id"]})
+                  deployment_id = data.get("serviceInstanceRedeploy")
+                  if not deployment_id:
+                      raise RuntimeError("Railway returned no deployment ID")
+                  started.append((name, deployment_id))
+                  print(f"REDEPLOY STARTED | {name} | deployment {deployment_id}", flush=True)
+              except Exception as exc:
+                  failures.append(f"{name}: {str(exc)[:300]}")
+                  print(f"REDEPLOY FAILED | {name} | {str(exc)[:300]}", flush=True)
+              time.sleep(1)
+
+          print(f"Summary: {len(started)}/{len(services)} redeployments accepted", flush=True)
+          if failures:
+              print("Failures: " + " || ".join(failures), flush=True)
+              sys.exit(1)
+          PY
