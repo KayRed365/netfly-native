@@ -1,0 +1,100 @@
+name: NETFLY vault diagnostics (public runner)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/vault-diagnostics.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch private vault credentials (masked)
+        id: vault
+        shell: bash
+        env:
+          GH_ADMIN_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${GH_ADMIN_TOKEN:-}" || { echo "::error::GH_ADMIN_TOKEN is unavailable in this repository"; exit 1; }
+          echo "::add-mask::$GH_ADMIN_TOKEN"
+          fetch_raw() {
+            curl -fsSL --retry 2 --max-time 30 \
+              -H "Authorization: Bearer $GH_ADMIN_TOKEN" \
+              -H "Accept: application/vnd.github.raw" \
+              "https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/$1"
+          }
+          CF_TOKEN="$(fetch_raw ZAI_CLOUDFARE | tr -d '\r\n')"
+          RAILWAY_TOKEN="$(fetch_raw ZAI_RAILWAY | tr -d '\r\n')"
+          UPTIME_TOKEN="$(fetch_raw UPTIMEROBOT | tr -d '\r\n')"
+          for value in "$CF_TOKEN" "$RAILWAY_TOKEN" "$UPTIME_TOKEN"; do
+            test -n "$value" || { echo "::error::A vault file was empty"; exit 1; }
+            echo "::add-mask::$value"
+          done
+          {
+            echo "CF_TOKEN=$CF_TOKEN"
+            echo "RAILWAY_TOKEN=$RAILWAY_TOKEN"
+            echo "UPTIME_TOKEN=$UPTIME_TOKEN"
+          } >> "$GITHUB_ENV"
+          echo "Fetched all three vault files successfully; values masked."
+
+      - name: Verify Cloudflare
+        shell: bash
+        run: |
+          set -euo pipefail
+          code="$(curl -sS --max-time 25 -o /tmp/cf.json -w '%{http_code}' \
+            -H "Authorization: Bearer $CF_TOKEN" \
+            https://api.cloudflare.com/client/v4/user/tokens/verify)"
+          ok="$(python3 -c 'import json; print(str(json.load(open("/tmp/cf.json")).get("success",False)).lower())')"
+          echo "Cloudflare: HTTP $code; success=$ok"
+          test "$code" = "200" && test "$ok" = "true"
+
+      - name: Diagnose Railway authentication modes
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -u
+          endpoint="https://backboard.railway.com/graphql/v2"
+          bearer_code="$(curl -sS --max-time 25 -o /tmp/rw-bearer.json -w '%{http_code}' \
+            -H "Authorization: Bearer $RAILWAY_TOKEN" -H "Content-Type: application/json" \
+            --data '{"query":"query { me { id name } }'}' "$endpoint" || true)"
+          project_code="$(curl -sS --max-time 25 -o /tmp/rw-project.json -w '%{http_code}' \
+            -H "Project-Access-Token: $RAILWAY_TOKEN" -H "Content-Type: application/json" \
+            --data '{"query":"query { projectToken { projectId environmentId } }'}' "$endpoint" || true)"
+          echo "Railway account/Bearer HTTP: $bearer_code"
+          python3 - <<'PY'
+          import json
+          for label,path in [("Bearer","/tmp/rw-bearer.json"),("Project-Access-Token","/tmp/rw-project.json")]:
+              try:
+                  d=json.load(open(path))
+                  errs=d.get("errors",[]) if isinstance(d,dict) else []
+                  data=d.get("data") if isinstance(d,dict) else None
+                  print(f"Railway {label} GraphQL errors:", "; ".join(str(e.get("message","unknown"))[:180] for e in errs[:2]) or "none")
+                  print(f"Railway {label} returned data:", bool(data))
+              except Exception as e:
+                  print(f"Railway {label} response unreadable:", type(e).__name__)
+          PY
+          echo "Railway project-token HTTP: $project_code"
+
+      - name: Verify UptimeRobot
+        shell: bash
+        run: |
+          set -euo pipefail
+          code="$(curl -sS --max-time 25 -o /tmp/uptime.json -w '%{http_code}' -X POST \
+            https://api.uptimerobot.com/v2/getMonitors \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "api_key=$UPTIME_TOKEN" \
+            --data-urlencode "format=json" --data-urlencode "limit=1")"
+          stat="$(python3 -c 'import json; print(json.load(open("/tmp/uptime.json")).get("stat","unknown"))')"
+          echo "UptimeRobot: HTTP $code; status=$stat"
+          test "$code" = "200" && test "$stat" = "ok"
+
+      - name: Summary
+        if: always()
+        run: echo "Diagnostics executed on the public netfly-native runner; no credential values or response bodies were printed."
