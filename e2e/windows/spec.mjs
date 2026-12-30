@@ -93,29 +93,26 @@ const run = async () => {
   console.log('[e2e-windows] session WebDriver ouverte');
 
   try {
-    // 1. Écran ToS : le WebView a chargé la PWA Railway.
-    const tos = await findByTextOrSelector(browser, '[data-testid="tos-checkbox"]', 'Bienvenue sur Netfly', 60_000);
-    await tos.waitForDisplayed({ timeout: 60_000 });
+    // 1. Attendre le rendu de la PWA. Le preview peut être construit avec
+    //    VITE_E2E=1, auquel cas TermsGate masque volontairement le ToS.
+    await browser.waitUntil(async () => browser.execute(() =>
+      document.readyState === 'complete' && !!document.querySelector('#root') &&
+      (document.querySelector('[data-testid="tos-checkbox"]') ||
+       document.querySelector('main') || document.body.innerText.length > 20)
+    ), { timeout: 60_000, timeoutMsg: 'La PWA ne rend aucun contenu exploitable dans WebView2' });
 
-    // 2. Coche la checkbox ToS : le testid est prioritaire ; sinon la première
-    //    checkbox visible de la page (cliquer le titre ne la bascule pas).
-    //    Puis le bouton « Accepter et continuer » (activé une fois cochée).
-    let checked = false;
-    const cbByTestId = await browser.$('[data-testid="tos-checkbox"]');
-    try {
-      await cbByTestId.waitForDisplayed({ timeout: 8_000 });
+    // 2. Accepter les conditions uniquement si le preview les affiche.
+    //    VITE_E2E=1 les désactive explicitement : dans ce cas on continue.
+    const cbByTestId = await browser.$('[data-testid="tos-checkbox"]', { strict: false });
+    if (await cbByTestId.isDisplayed().catch(() => false)) {
       await cbByTestId.click();
-      checked = true;
-    } catch { /* testid absent ou non affiché */ }
-    if (!checked) {
-      const cb = await browser.$('input[type="checkbox"]');
-      await cb.waitForDisplayed({ timeout: 15_000 });
-      await cb.click();
+      const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
+      await accept.waitForEnabled({ timeout: 15_000 });
+      await accept.click();
+      console.log('[e2e-windows] ToS accepté');
+    } else {
+      console.log('[e2e-windows] ToS absent : build E2E ou conditions déjà acceptées');
     }
-    const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
-    await accept.waitForEnabled({ timeout: 15_000 });
-    await accept.click();
-    console.log('[e2e-windows] ToS accepté');
 
     // 3. Session pré-semmée : jeton + miroir local, puis rechargement.
     const account = await accountPromise;
