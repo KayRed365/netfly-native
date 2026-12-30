@@ -19,6 +19,7 @@ jobs:
         shell: bash
         env:
           GH_ADMIN_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+          RAILWAY_ACTIONS_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
         run: |
           set -euo pipefail
           test -n "${GH_ADMIN_TOKEN:-}" || { echo "::error::GH_ADMIN_TOKEN unavailable"; exit 1; }
@@ -27,7 +28,14 @@ jobs:
             curl -fsSL --retry 2 --max-time 30 -H "Authorization: Bearer $GH_ADMIN_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/$1"
           }
           CF_TOKEN="$(fetch_raw ZAI_CLOUDFARE | tr -d '\r\n')"
-          RAILWAY_TOKEN="$(fetch_raw ZAI_RAILWAY | tr -d '\r\n')"
+          if [ -n "${RAILWAY_ACTIONS_TOKEN:-}" ]; then
+            RAILWAY_TOKEN="$RAILWAY_ACTIONS_TOKEN"
+            RAILWAY_SOURCE="public-repo Actions secret"
+          else
+            RAILWAY_TOKEN="$(fetch_raw ZAI_RAILWAY | tr -d '\r\n')"
+            RAILWAY_SOURCE="private vault file"
+          fi
+          echo "Railway credential source: $RAILWAY_SOURCE"
           UPTIME_TOKEN="$(fetch_raw UPTIMEROBOT | tr -d '\r\n')"
           for value in "$CF_TOKEN" "$RAILWAY_TOKEN" "$UPTIME_TOKEN"; do
             test -n "$value"
