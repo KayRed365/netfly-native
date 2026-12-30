@@ -170,3 +170,54 @@ jobs:
               print("::error::" + str(exc))
               sys.exit(1)
           PY
+
+      - name: Probe public NETFLY production endpoints
+        shell: bash
+        run: |
+          set -u
+          python3 - <<'PY'
+          import json, urllib.request, urllib.error, time
+          base = "https://netfly-pwa-temp-production.up.railway.app"
+          checks = [
+              ("/health", "liveness"),
+              ("/ready", "readiness"),
+              ("/api/v2/live/status", "catalogue-status"),
+              ("/api/v2/live/channels?country=CI", "catalogue-CI"),
+          ]
+          for path, label in checks:
+              started = time.monotonic()
+              req = urllib.request.Request(
+                  base + path,
+                  headers={"User-Agent": "NETFLY-production-diagnostic/1.0", "Accept": "application/json"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=35) as response:
+                      raw = response.read()
+                      status = response.status
+                  elapsed = round(time.monotonic() - started, 2)
+                  try:
+                      data = json.loads(raw)
+                  except Exception:
+                      data = {}
+                  summary = {}
+                  if label == "liveness":
+                      for key in ("status", "uptime_s", "bff", "live", "resolverJvm", "northlive", "watchdog_freezes", "watchdog"):
+                          if key in data: summary[key] = data[key]
+                  elif label == "readiness":
+                      summary = data
+                  elif label == "catalogue-status":
+                      summary = {
+                          "catalog": data.get("catalog"),
+                          "epg": data.get("epg"),
+                          "northlive": data.get("northlive"),
+                          "trending": data.get("trending"),
+                      }
+                  else:
+                      summary = {"total": data.get("total"), "categories": len(data.get("categories") or {}), "sample": [c.get("name") for c in (data.get("all_channels") or [])[:5]]}
+                  print(f"{label}: HTTP {status} in {elapsed}s | {json.dumps(summary, ensure_ascii=False)[:1800]}")
+              except urllib.error.HTTPError as exc:
+                  body = exc.read(800).decode("utf-8", "replace")
+                  print(f"{label}: HTTP {exc.code} | {body}")
+              except Exception as exc:
+                  print(f"{label}: FAILED | {type(exc).__name__}: {exc}")
+          PY
