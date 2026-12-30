@@ -81,7 +81,7 @@ jobs:
             echo "=== STEP: jlink compact JRE 21 ==="
             rm -rf src-tauri/resources/jre
             "$JAVA_HOME/bin/jlink" \
-              --add-modules java.base,java.desktop,java.logging,java.net.http,java.xml,jdk.unsupported \
+              --add-modules java.base,java.desktop,java.logging,java.net.http,java.xml,jdk.unsupported,jdk.crypto.ec \
               --strip-debug --no-header-files --no-man-pages --compress=2 \
               --output src-tauri/resources/jre
             test -x src-tauri/resources/jre/bin/java.exe
@@ -90,9 +90,34 @@ jobs:
             # CLASSPATH exacte que le shell Rust spawn (`java -cp <jar> <Main>`),
             # plus la forme -jar qui dépend du manifeste du fat-jar.
             echo "=== STEP: smoke-test exact bundled runtime (classpath form = the exact command the Rust shell spawns, P0-5) ==="
-            RESPONSE="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe -cp src-tauri/resources/jvm-bridge.jar ai.netfly.bridge.NetflyBridge | head -n1)"
+            # Même budget mémoire que le runtime desktop, puis health JSONL.
+            JVM_FLAGS=(-Xms32m -Xmx256m -XX:MaxMetaspaceSize=96m -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+UseSerialGC -XX:ActiveProcessorCount=2)
+            RESPONSE="$(printf '%s\n' '{"id":"windows-bundle-health","action":"health"}' '{"action":"quit"}' | src-tauri/resources/jre/bin/java.exe "${JVM_FLAGS[@]}" -cp src-tauri/resources/jvm-bridge.jar ai.netfly.bridge.NetflyBridge | head -n1)"
             echo "$RESPONSE"
             node -e "const p=JSON.parse(process.argv[1]);if(p.ok!==true||p.result?.dex2jvmAvailable!==true)process.exit(1)" "$RESPONSE"
+
+            echo "=== STEP: verify compact JRE includes working EC crypto provider ==="
+            cat > CryptoSmoke.java <<'JAVA'
+            import java.security.*;
+            public class CryptoSmoke {
+              public static void main(String[] args) throws Exception {
+                KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+                generator.initialize(256);
+                KeyPair pair = generator.generateKeyPair();
+                Signature signer = Signature.getInstance("SHA256withECDSA");
+                signer.initSign(pair.getPrivate());
+                signer.update("netfly-jvm-smoke".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                byte[] signature = signer.sign();
+                signer.initVerify(pair.getPublic());
+                signer.update("netfly-jvm-smoke".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                if (!signer.verify(signature)) throw new IllegalStateException("ECDSA verification failed");
+                System.out.println("EC crypto provider OK");
+              }
+            }
+            JAVA
+            mkdir -p crypto-smoke
+            "$JAVA_HOME/bin/javac" -d crypto-smoke CryptoSmoke.java
+            src-tauri/resources/jre/bin/java.exe "${JVM_FLAGS[@]}" -cp crypto-smoke CryptoSmoke
 
             # P5.12 P0 JVM — SONDE DE REPRODUCTION du bug « \\?\ » : la JVM ignore
             # silencieusement une entrée de classpath en forme verbatim Windows
