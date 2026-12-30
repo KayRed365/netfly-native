@@ -12,7 +12,8 @@
 
 import crypto from 'node:crypto';
 
-export const PWA_URL = 'https://netfly-pwa-temp-production.up.railway.app';
+// E2E can target the matching PWA preview for cross-repository integration tests.
+export const PWA_URL = process.env.NETFLY_PWA_URL || 'https://netfly-pwa-temp-production.up.railway.app';
 
 const USERNAME_PREFIX = 'ci_e2e_';
 
