@@ -1,4 +1,4 @@
-name: NETFLY vault diagnostics (public runner)
+name: NETFLY vault diagnostics (public runner) # refresh after Railway secret update
 
 on:
   workflow_dispatch:
