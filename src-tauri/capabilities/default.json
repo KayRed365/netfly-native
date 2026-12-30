@@ -8,7 +8,9 @@
   "remote": {
     "urls": [
       "https://netfly-pwa-temp-production.up.railway.app/*",
-      "https://netfly-pwa-temp-production.up.railway.app"
+      "https://netfly-pwa-temp-production.up.railway.app",
+      "https://deploy-preview-93--netflystreaming517.netlify.app/*",
+      "https://deploy-preview-93--netflystreaming517.netlify.app"
     ]
   },
   "permissions": [
