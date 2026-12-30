@@ -38,6 +38,7 @@
     "allow-jvm-search-plugins",
     "allow-jvm-load-links",
     "allow-jvm-extract-url",
+    "allow-torrent-preview",
     "allow-torrent-add",
     "allow-torrent-stream-url",
     "allow-mpv-play",
