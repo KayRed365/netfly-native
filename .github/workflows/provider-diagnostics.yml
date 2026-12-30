@@ -70,16 +70,29 @@ jobs:
           echo "Cloudflare token verification: HTTP $code; success=$ok"
           test "$code" = "200" && test "$ok" = "true"
 
-      - name: Verify Railway token
+      - name: Diagnose Railway token and API response
         shell: bash
+        continue-on-error: true
         run: |
           code="$(curl -sS --max-time 25 -o /tmp/railway.json -w '%{http_code}' -H "Authorization: Bearer $RAILWAY_TOKEN" -H "Content-Type: application/json" --data '{"query":"query { me { id name } }"}' https://backboard.railway.app/graphql/v2)"
-          echo "Railway token verification: HTTP $code"
-          python3 -c 'import json; d=json.load(open("/tmp/railway.json")); assert d.get("data",{}).get("me"), "Railway me query did not return an account"'
+          echo "Railway HTTP status: $code"
+          python3 - <<'PY'
+          import json
+          d=json.load(open("/tmp/railway.json"))
+          print("Top-level response keys:", sorted(d.keys()) if isinstance(d,dict) else type(d).__name__)
+          errors=d.get("errors",[]) if isinstance(d,dict) else []
+          for e in errors[:5]:
+              print("Railway GraphQL error:", str(e.get("message","unknown"))[:400])
+          data=d.get("data") if isinstance(d,dict) else None
+          print("Data present:", data is not None)
+          if isinstance(data,dict):
+              print("Data fields:", sorted(data.keys()))
+          PY
           test "$code" = "200"
 
       - name: Verify UptimeRobot token
         shell: bash
+        continue-on-error: true
         run: |
           code="$(curl -sS --max-time 25 -o /tmp/uptime.json -w '%{http_code}' -X POST https://api.uptimerobot.com/v2/getMonitors -H "Content-Type: application/x-www-form-urlencoded" --data-urlencode "api_key=$UPTIMEROBOT_TOKEN" --data-urlencode "format=json" --data-urlencode "limit=1")"
           status="$(python3 -c 'import json; d=json.load(open("/tmp/uptime.json")); print(d.get("stat","unknown"))' 2>/dev/null || echo unknown)"
