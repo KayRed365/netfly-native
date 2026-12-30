@@ -160,11 +160,17 @@ const run = async () => {
           return true;
         }
       };
-      await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
+      // Éviter un rechargement complet après la sélection du profil : chaque
+      // reload recrée le renderer Chromium et augmente la pression mémoire.
+      // On conserve la SPA déjà montée pour le stress de navigation ci-dessous.
       await browser.waitUntil(async () => {
-        try { return await browser.execute(() => !!document.querySelector('[data-testid="app-root"]')); }
-        catch { return false; }
-      }, { timeout: 120_000, timeoutMsg: 'accueil PWA non monté avant la navigation 10 fiches' });
+        try {
+          return await browser.execute(() =>
+            !!document.querySelector('[data-testid="app-root"]') ||
+            [...document.querySelectorAll('a,button')].some((el) => /Accueil/.test(el.innerText))
+          );
+        } catch { return false; }
+      }, { timeout: 120_000, timeoutMsg: 'accueil PWA non monté après sélection du profil' });
       const hrefs = [];
       const deadline = Date.now() + 60_000;
       while (hrefs.length < 12 && Date.now() < deadline) {
