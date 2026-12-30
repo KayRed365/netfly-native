@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Inspect the configured Railway project and service deployments
+      - name: Inspect Netfly Railway project and service deployments
         shell: bash
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
@@ -29,69 +29,108 @@ jobs:
 
           ENDPOINT = "https://backboard.railway.com/graphql/v2"
           TOKEN = os.environ["RAILWAY_TOKEN"]
-          EXPECTED_PROJECT = os.environ["NETFLY_RAILWAY_PROJECT_ID"]
+          PROJECT_ID = os.environ["NETFLY_RAILWAY_PROJECT_ID"]
 
-          def gql(query, variables=None):
+          def gql(query, auth_header, variables=None):
               body = json.dumps({"query": query, "variables": variables or {}}).encode()
-              req = urllib.request.Request(
-                  ENDPOINT, data=body,
-                  headers={
-                      "Project-Access-Token": TOKEN,
-                      "Content-Type": "application/json",
-                      "User-Agent": "curl/8.7.1",
-                  },
-                  method="POST",
-              )
+              headers = {
+                  auth_header: TOKEN,
+                  "Content-Type": "application/json",
+                  "User-Agent": "curl/8.7.1",
+              }
+              req = urllib.request.Request(ENDPOINT, data=body, headers=headers, method="POST")
               try:
                   with urllib.request.urlopen(req, timeout=25) as response:
                       payload = json.loads(response.read())
               except urllib.error.HTTPError as exc:
-                  detail = exc.read().decode("utf-8", "replace")[:500]
+                  detail = exc.read().decode("utf-8", "replace")[:400]
                   raise RuntimeError(f"Railway HTTP {exc.code}: {detail}")
-              if payload.get("errors"):
-                  messages = "; ".join(e.get("message", "unknown") for e in payload["errors"][:3])
-                  raise RuntimeError("Railway GraphQL: " + messages)
-              return payload.get("data") or {}
+              return payload
 
+          auth_header = None
+          environment_id = None
           try:
-              auth = gql("query { projectToken { projectId environmentId } }")
-              scope = auth.get("projectToken") or {}
-              project_id = scope.get("projectId")
-              environment_id = scope.get("environmentId")
-              if project_id != EXPECTED_PROJECT:
-                  raise RuntimeError(
-                      "RAILWAY_TOKEN scope mismatch: expected project "
-                                       + EXPECTED_PROJECT + ", got " + str(project_id)
-                  )
-              if not environment_id:
-                  raise RuntimeError("Railway project token did not return an environmentId")
-              print("Authentication: OK (project-scoped token)")
-              print("Project ID:", project_id)
-              print("Environment ID:", environment_id)
-
-              result = gql(
-                  "query project($id: String!) { project(id: $id) { id name "
-                  "services { edges { node { id name } } } "
-                  "environments { edges { node { id name } } } } }",
-                  {"id": project_id},
+              project_token_result = gql(
+                  "query { projectToken { projectId environmentId } }",
+                  "Project-Access-Token",
               )
-              project = result.get("project")
-              if not project:
-                  raise RuntimeError("Railway returned no project for the validated project token")
-              print("Project:", project.get("name") or "(unnamed)")
-              envs = [
+              if project_token_result.get("errors"):
+                  auth_error = "; ".join(
+                      e.get("message", "unknown") for e in project_token_result["errors"][:2]
+                  )
+                  print("Project-token authentication not accepted:", auth_error)
+              else:
+                  scope = project_token_result.get("data", {}).get("projectToken") or {}
+                  if scope.get("projectId") != PROJECT_ID:
+                      raise RuntimeError(
+                          "Project token belongs to a different project: "
+                          + str(scope.get("projectId"))
+                      )
+                  environment_id = scope.get("environmentId")
+                  if not environment_id:
+                      raise RuntimeError("Project token returned no environmentId")
+                  auth_header = "Project-Access-Token"
+                  print("Authentication: project token accepted")
+                  print("Environment ID:", environment_id)
+
+              if not auth_header:
+                  account_result = gql(
+                      "query project($id: String!) { project(id: $id) { id name "
+                      "services { edges { node { id name } } } "
+                      "environments { edges { node { id name } } } } }",
+                      "Authorization",
+                      {"id": PROJECT_ID},
+                  )
+                  if account_result.get("errors"):
+                      messages = "; ".join(
+                          e.get("message", "unknown") for e in account_result["errors"][:3]
+                      )
+                      raise RuntimeError(
+                          "Neither project-token auth nor Bearer auth can read this project. "
+                          "Bearer response: " + messages
+                      )
+                  auth_header = "Authorization"
+                  project_data = account_result.get("data", {}).get("project")
+                  if not project_data:
+                      raise RuntimeError("Bearer auth succeeded but the target project was not returned")
+                  print("Authentication: Bearer token accepted (account/workspace-style)")
+              else:
+                  project_result = gql(
+                      "query project($id: String!) { project(id: $id) { id name "
+                      "services { edges { node { id name } } } "
+                      "environments { edges { node { id name } } } } }",
+                      auth_header,
+                      {"id": PROJECT_ID},
+                  )
+                  if project_result.get("errors"):
+                      messages = "; ".join(
+                          e.get("message", "unknown") for e in project_result["errors"][:3]
+                      )
+                      raise RuntimeError("Project-token accepted but project lookup failed: " + messages)
+                  project_data = project_result.get("data", {}).get("project")
+
+              if not project_data:
+                  raise RuntimeError("Railway returned no data for the target project")
+              print("Project:", project_data.get("name") or "(unnamed)")
+              environments = [
                   edge.get("node") or {}
-                  for edge in (project.get("environments") or {}).get("edges", [])
+                  for edge in (project_data.get("environments") or {}).get("edges", [])
               ]
-              env_name = next((e.get("name") for e in envs if e.get("id") == environment_id), None)
+              if not environment_id:
+                  environment_id = environments[0].get("id") if environments else None
+              if not environment_id:
+                  raise RuntimeError("No environment is visible in the target project")
+              env_name = next(
+                  (e.get("name") for e in environments if e.get("id") == environment_id), None
+              )
               print("Environment:", env_name or environment_id)
 
               services = [
                   edge.get("node") or {}
-                  for edge in (project.get("services") or {}).get("edges", [])
+                  for edge in (project_data.get("services") or {}).get("edges", [])
               ]
               if not services:
-                  raise RuntimeError("Project is accessible, but Railway returned no services")
+                  raise RuntimeError("Project is accessible, but no services were returned")
               print("Services:", len(services))
               query = (
                   "query serviceInstance($serviceId: String!, $environmentId: String!) { "
@@ -104,17 +143,29 @@ jobs:
                       print("-", name, "| missing service ID")
                       continue
                   try:
-                      instance = gql(query, {"serviceId": sid, "environmentId": environment_id}).get("serviceInstance")
+                      response = gql(
+                          query, auth_header,
+                          {"serviceId": sid, "environmentId": environment_id},
+                      )
+                      if response.get("errors"):
+                          messages = "; ".join(
+                              e.get("message", "unknown") for e in response["errors"][:2]
+                          )
+                          print("-", name, "| instance query failed:", messages)
+                          continue
+                      instance = response.get("data", {}).get("serviceInstance")
                       if not instance:
-                          print("-", name, "| no service instance in token environment")
+                          print("-", name, "| no instance in selected environment")
                           continue
                       deployment = instance.get("latestDeployment") or {}
-                      print("-", instance.get("serviceName") or name,
-                            "| latest:", deployment.get("status") or "NO_DEPLOYMENT",
-                            "| created:", deployment.get("createdAt") or "n/a",
-                            "| deployment ID:", deployment.get("id") or "n/a")
+                      print(
+                          "-", instance.get("serviceName") or name,
+                          "| latest:", deployment.get("status") or "NO_DEPLOYMENT",
+                          "| created:", deployment.get("createdAt") or "n/a",
+                          "| deployment ID:", deployment.get("id") or "n/a",
+                      )
                   except Exception as exc:
-                      print("-", name, "| instance query failed:", str(exc)[:350])
+                      print("-", name, "| instance query failed:", str(exc)[:300])
           except Exception as exc:
               print("::error::" + str(exc))
               sys.exit(1)
