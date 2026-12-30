@@ -21,31 +21,46 @@ function rnd(n) {
   return Array.from(crypto.randomBytes(n)).map((b) => (b % 36).toString(36)).join('').padEnd(n, '0').slice(0, n);
 }
 
-/** Extrait { supabaseUrl, anonKey } du bundle servi par Railway. */
+/** Extrait { supabaseUrl, anonKey } du bundle PWA.
+ * Un deploy-preview peut être indisponible ou servir une page Netlify sans bundle.
+ * Dans ce cas, la config Supabase est récupérée depuis la PWA de production :
+ * elle pointe vers le même backend partagé, tandis que l'app testée garde sa
+ * propre URL de preview.
+ */
 export async function extractSupabaseConfig() {
-  const html = await (await fetch(PWA_URL, { redirect: 'follow' })).text();
-  const scripts = [...html.matchAll(/src="([^"]+\.js)"/g)].map((m) => m[1]);
-  if (!scripts.length) throw new Error(`aucun script trouvé dans ${PWA_URL}`);
-  let supabaseUrl = null;
-  let anonKey = null;
-  for (const s of scripts) {
-    const url = s.startsWith('http') ? s : new URL(s, PWA_URL).toString();
-    let js = '';
+  const fallbackUrl = process.env.NETFLY_PWA_FALLBACK_URL || 'https://netfly-pwa-temp-production.up.railway.app';
+  const candidates = [...new Set([PWA_URL, fallbackUrl])];
+  const failures = [];
+  for (const baseUrl of candidates) {
     try {
-      js = await (await fetch(url)).text();
-    } catch {
-      continue;
+      const page = await fetch(baseUrl, { redirect: 'follow' });
+      if (!page.ok) throw new Error(`HTTP ${page.status}`);
+      const html = await page.text();
+      const scripts = [...html.matchAll(/src=["']([^"']+\\.js)(?:\\?[^"']*)?["']/g)].map((m) => m[1]);
+      if (!scripts.length) throw new Error('aucun bundle JavaScript trouvé');
+      let supabaseUrl = null;
+      let anonKey = null;
+      for (const s of scripts) {
+        const url = s.startsWith('http') ? s : new URL(s, baseUrl).toString();
+        let js = '';
+        try {
+          const response = await fetch(url);
+          if (!response.ok) continue;
+          js = await response.text();
+        } catch {
+          continue;
+        }
+        supabaseUrl ||= js.match(/https:\\/\\/[a-z0-9-]+\\.supabase\\.co/)?.[0] || null;
+        const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\\.[A-Za-z0-9_-]{20,}?\\.[A-Za-z0-9_-]{20,}?)["']/);
+        if (key && !anonKey) anonKey = key[1];
+        if (supabaseUrl && anonKey) return { supabaseUrl, anonKey };
+      }
+      throw new Error(`config Supabase introuvable (url=${supabaseUrl}, clé=${anonKey ? 'ok' : 'absente'})`);
+    } catch (error) {
+      failures.push(`${baseUrl}: ${error.message}`);
     }
-    supabaseUrl ||= js.match(/https:\/\/[a-z0-9-]+\.supabase\.co/)?.[0] || null;
-    // Clé publique Supabase : ancien format JWT (eyJ...) ou nouveau format
-    // « sb_publishable_... » (migration Supabase 2025) — les deux passent en
-    // second argument de createClient.
-    const key = js.match(/["'](sb_publishable_[A-Za-z0-9_-]{20,}|eyJhbGciOi[A-Za-z0-9_-]{80,}?\.[A-Za-z0-9_-]{20,}?\.[A-Za-z0-9_-]{20,}?)["']/);
-    if (key && !anonKey) anonKey = key[1];
-    if (supabaseUrl && anonKey) break;
   }
-  if (!supabaseUrl || !anonKey) throw new Error(`config Supabase introuvable dans le bundle (url=${supabaseUrl}, key=${anonKey ? 'ok' : 'absente'})`);
-  return { supabaseUrl, anonKey };
+  throw new Error(`impossible d'extraire la config Supabase — ${failures.join(' ; ')}`);
 }
 
 async function rpc(config, fn, args) {
