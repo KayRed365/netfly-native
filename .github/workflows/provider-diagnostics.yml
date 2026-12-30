@@ -1,0 +1,84 @@
+name: provider-diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch private credentials without exposing them
+        shell: bash
+        env:
+          GH_ADMIN_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${GH_ADMIN_TOKEN:-}" || { echo "::error::GH_ADMIN_TOKEN secret is missing"; exit 1; }
+          echo "::add-mask::$GH_ADMIN_TOKEN"
+
+          fetch_secret() {
+            local file="$1"
+            local output="$2"
+            local value
+            value="$(curl -fsSL --max-time 30 \
+              -H "Authorization: Bearer $GH_ADMIN_TOKEN" \
+              -H "Accept: application/vnd.github.raw" \
+              "https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/$file")"
+            value="$(printf '%s' "$value" | tr -d '[:space:]')"
+            test -n "$value"
+            echo "::add-mask::$value"
+            printf '%s' "$value" >> "$GITHUB_ENV"
+            echo "$output=available" >> "$GITHUB_OUTPUT"
+          }
+
+          CF_TOKEN="$(curl -fsSL --max-time 30 -H "Authorization: Bearer $GH_ADMIN_TOKEN" -H "Accept: application/vnd.github.raw" https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/ZAI_CLOUDFARE | tr -d '[:space:]')"
+          RAILWAY_TOKEN="$(curl -fsSL --max-time 30 -H "Authorization: Bearer $GH_ADMIN_TOKEN" -H "Accept: application/vnd.github.raw" https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/ZAI_RAILWAY | tr -d '[:space:]')"
+          UPTIMEROBOT_TOKEN="$(curl -fsSL --max-time 30 -H "Authorization: Bearer $GH_ADMIN_TOKEN" -H "Accept: application/vnd.github.raw" https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/UPTIMEROBOT | tr -d '[:space:]')"
+
+          for value in "$CF_TOKEN" "$RAILWAY_TOKEN" "$UPTIMEROBOT_TOKEN"; do
+            test -n "$value"
+            echo "::add-mask::$value"
+          done
+
+          {
+            echo "CF_TOKEN=$CF_TOKEN"
+            echo "RAILWAY_TOKEN=$RAILWAY_TOKEN"
+            echo "UPTIMEROBOT_TOKEN=$UPTIMEROBOT_TOKEN"
+          } >> "$GITHUB_ENV"
+          echo "Private credential files fetched and masked."
+
+      - name: Verify GitHub bootstrap access
+        shell: bash
+        env:
+          GH_ADMIN_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+        run: |
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H "Authorization: Bearer $GH_ADMIN_TOKEN" https://api.github.com/user)"
+          echo "GitHub token verification: HTTP $code"
+          test "$code" = "200"
+
+      - name: Verify Cloudflare token
+        shell: bash
+        run: |
+          code="$(curl -sS --max-time 20 -o /tmp/cf.json -w '%{http_code}' -H "Authorization: Bearer $CF_TOKEN" https://api.cloudflare.com/client/v4/user/tokens/verify)"
+          ok="$(python3 -c 'import json; d=json.load(open("/tmp/cf.json")); print(str(d.get("success",False)).lower())' 2>/dev/null || echo false)"
+          echo "Cloudflare token verification: HTTP $code; success=$ok"
+          test "$code" = "200" && test "$ok" = "true"
+
+      - name: Verify Railway token
+        shell: bash
+        run: |
+          code="$(curl -sS --max-time 25 -o /tmp/railway.json -w '%{http_code}' -H "Authorization: Bearer $RAILWAY_TOKEN" -H "Content-Type: application/json" --data '{"query":"query { me { id name } }"}' https://backboard.railway.app/graphql/v2)"
+          echo "Railway token verification: HTTP $code"
+          python3 -c 'import json; d=json.load(open("/tmp/railway.json")); assert d.get("data",{}).get("me"), "Railway me query did not return an account"'
+          test "$code" = "200"
+
+      - name: Verify UptimeRobot token
+        shell: bash
+        run: |
+          code="$(curl -sS --max-time 25 -o /tmp/uptime.json -w '%{http_code}' -X POST https://api.uptimerobot.com/v2/getMonitors -H "Content-Type: application/x-www-form-urlencoded" --data-urlencode "api_key=$UPTIMEROBOT_TOKEN" --data-urlencode "format=json" --data-urlencode "limit=1")"
+          status="$(python3 -c 'import json; d=json.load(open("/tmp/uptime.json")); print(d.get("stat","unknown"))' 2>/dev/null || echo unknown)"
+          echo "UptimeRobot token verification: HTTP $code; status=$status"
+          test "$code" = "200" && test "$status" = "ok"
