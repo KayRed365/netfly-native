@@ -212,7 +212,16 @@ const run = async () => {
         let mounted = false;
         for (let tryN = 1; tryN <= 2 && !mounted; tryN++) {
           try {
-            await browser.url(`${PWA_URL}${href}?native=1&ci=${Date.now()}&r=${tryN}`);
+            // Navigation SPA : ne pas recréer le document/WebView pour chaque fiche.
+            // React Router observe popstate et conserve le renderer ainsi que la session.
+            await browser.execute((path, stamp, retry) => {
+              const next = new URL(path, window.location.origin);
+              next.searchParams.set('native', '1');
+              next.searchParams.set('ci', String(stamp));
+              next.searchParams.set('r', String(retry));
+              window.history.pushState({}, '', next.pathname + next.search);
+              window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+            }, href, Date.now(), tryN);
           } catch (e) {
             // session/WebView déjà morte : mounted restera false
           }
