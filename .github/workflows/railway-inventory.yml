@@ -38,6 +38,7 @@ jobs:
                   headers={
                       "Project-Access-Token": TOKEN,
                       "Content-Type": "application/json",
+                      "User-Agent": "curl/8.7.1",
                   },
                   method="POST",
               )
