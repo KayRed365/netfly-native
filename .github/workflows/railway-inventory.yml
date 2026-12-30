@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Inspect Railway projects and services (names only)
+      - name: Inspect the configured Railway project and service deployments
         shell: bash
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
@@ -23,29 +23,98 @@ jobs:
           set -euo pipefail
           test -n "${RAILWAY_TOKEN:-}" || { echo "::error::RAILWAY_TOKEN unavailable"; exit 1; }
           echo "::add-mask::$RAILWAY_TOKEN"
-          curl -fsS --max-time 30 https://backboard.railway.com/graphql/v2 \
-            -H "Authorization: Bearer $RAILWAY_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data '{"query":"query { projects { edges { node { id name services { edges { node { id name } } } environments { edges { node { id name } } } } } } }"}' \
-            -o /tmp/railway.json
+          export NETFLY_RAILWAY_PROJECT_ID="6e17d863-3f78-4812-b502-a6ddf2d6a8e0"
           python3 - <<'PY'
-          import json, sys
-          data=json.load(open("/tmp/railway.json"))
-          if data.get("errors"):
-              print("Railway GraphQL errors:", "; ".join(e.get("message","unknown") for e in data["errors"][:3]))
+          import json, os, sys, urllib.request, urllib.error
+
+          ENDPOINT = "https://backboard.railway.com/graphql/v2"
+          TOKEN = os.environ["RAILWAY_TOKEN"]
+          EXPECTED_PROJECT = os.environ["NETFLY_RAILWAY_PROJECT_ID"]
+
+          def gql(query, variables=None):
+              body = json.dumps({"query": query, "variables": variables or {}}).encode()
+              req = urllib.request.Request(
+                  ENDPOINT, data=body,
+                  headers={
+                      "Project-Access-Token": TOKEN,
+                      "Content-Type": "application/json",
+                  },
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as response:
+                      payload = json.loads(response.read())
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")[:500]
+                  raise RuntimeError(f"Railway HTTP {exc.code}: {detail}")
+              if payload.get("errors"):
+                  messages = "; ".join(e.get("message", "unknown") for e in payload["errors"][:3])
+                  raise RuntimeError("Railway GraphQL: " + messages)
+              return payload.get("data") or {}
+
+          try:
+              auth = gql("query { projectToken { projectId environmentId } }")
+              scope = auth.get("projectToken") or {}
+              project_id = scope.get("projectId")
+              environment_id = scope.get("environmentId")
+              if project_id != EXPECTED_PROJECT:
+                  raise RuntimeError(
+                      "RAILWAY_TOKEN scope mismatch: expected project "
+                                       + EXPECTED_PROJECT + ", got " + str(project_id)
+                  )
+              if not environment_id:
+                  raise RuntimeError("Railway project token did not return an environmentId")
+              print("Authentication: OK (project-scoped token)")
+              print("Project ID:", project_id)
+              print("Environment ID:", environment_id)
+
+              result = gql(
+                  "query project($id: String!) { project(id: $id) { id name "
+                  "services { edges { node { id name } } } "
+                  "environments { edges { node { id name } } } } }",
+                  {"id": project_id},
+              )
+              project = result.get("project")
+              if not project:
+                  raise RuntimeError("Railway returned no project for the validated project token")
+              print("Project:", project.get("name") or "(unnamed)")
+              envs = [
+                  edge.get("node") or {}
+                  for edge in (project.get("environments") or {}).get("edges", [])
+              ]
+              env_name = next((e.get("name") for e in envs if e.get("id") == environment_id), None)
+              print("Environment:", env_name or environment_id)
+
+              services = [
+                  edge.get("node") or {}
+                  for edge in (project.get("services") or {}).get("edges", [])
+              ]
+              if not services:
+                  raise RuntimeError("Project is accessible, but Railway returned no services")
+              print("Services:", len(services))
+              query = (
+                  "query serviceInstance($serviceId: String!, $environmentId: String!) { "
+                  "serviceInstance(serviceId: $serviceId, environmentId: $environmentId) { "
+                  "serviceName latestDeployment { id status createdAt } } }"
+              )
+              for service in services:
+                  sid, name = service.get("id"), service.get("name") or "(unnamed)"
+                  if not sid:
+                      print("-", name, "| missing service ID")
+                      continue
+                  try:
+                      instance = gql(query, {"serviceId": sid, "environmentId": environment_id}).get("serviceInstance")
+                      if not instance:
+                          print("-", name, "| no service instance in token environment")
+                          continue
+                      deployment = instance.get("latestDeployment") or {}
+                      print("-", instance.get("serviceName") or name,
+                            "| latest:", deployment.get("status") or "NO_DEPLOYMENT",
+                            "| created:", deployment.get("createdAt") or "n/a",
+                            "| deployment ID:", deployment.get("id") or "n/a")
+                  except Exception as exc:
+                      print("-", name, "| instance query failed:", str(exc)[:350])
+          except Exception as exc:
+              print("::error::" + str(exc))
               sys.exit(1)
-          projects=data.get("data",{}).get("projects",{}).get("edges",[])
-          print("Accessible Railway projects:", len(projects))
-          hits=0
-          for edge in projects:
-              p=edge.get("node") or {}
-              services=[(x.get("node") or {}).get("name","") for x in (p.get("services") or {}).get("edges",[])]
-              envs=[(x.get("node") or {}).get("name","") for x in (p.get("environments") or {}).get("edges",[])]
-              hay=(p.get("name","")+" "+" ".join(services)).lower()
-              if any(k in hay for k in ("netfly","resolver","catalogue","api")):
-                  hits+=1
-                  print("MATCH project:", p.get("name","(unnamed)"))
-                  print("  services:", ", ".join(s for s in services if s) or "(none)")
-                  print("  environments:", ", ".join(e for e in envs if e) or "(none)")
-          print("Potential Netfly-related projects:", hits)
           PY
