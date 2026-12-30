@@ -1,0 +1,51 @@
+name: NETFLY Railway inventory (read-only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/railway-inventory.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect Railway projects and services (names only)
+        shell: bash
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${RAILWAY_TOKEN:-}" || { echo "::error::RAILWAY_TOKEN unavailable"; exit 1; }
+          echo "::add-mask::$RAILWAY_TOKEN"
+          curl -fsS --max-time 30 https://backboard.railway.com/graphql/v2 \
+            -H "Authorization: Bearer $RAILWAY_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data '{"query":"query { projects { edges { node { id name services { edges { node { id name } } } environments { edges { node { id name } } } } } } }"}' \
+            -o /tmp/railway.json
+          python3 - <<'PY'
+          import json, sys
+          data=json.load(open("/tmp/railway.json"))
+          if data.get("errors"):
+              print("Railway GraphQL errors:", "; ".join(e.get("message","unknown") for e in data["errors"][:3]))
+              sys.exit(1)
+          projects=data.get("data",{}).get("projects",{}).get("edges",[])
+          print("Accessible Railway projects:", len(projects))
+          hits=0
+          for edge in projects:
+              p=edge.get("node") or {}
+              services=[(x.get("node") or {}).get("name","") for x in (p.get("services") or {}).get("edges",[])]
+              envs=[(x.get("node") or {}).get("name","") for x in (p.get("environments") or {}).get("edges",[])]
+              hay=(p.get("name","")+" "+" ".join(services)).lower()
+              if any(k in hay for k in ("netfly","resolver","catalogue","api")):
+                  hits+=1
+                  print("MATCH project:", p.get("name","(unnamed)"))
+                  print("  services:", ", ".join(s for s in services if s) or "(none)")
+                  print("  environments:", ", ".join(e for e in envs if e) or "(none)")
+          print("Potential Netfly-related projects:", hits)
+          PY
