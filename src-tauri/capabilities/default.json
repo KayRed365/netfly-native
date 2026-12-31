@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "default",
-  "description": "Capabilities for the Netfly native window loading the Cloudflare-hosted PWA; includes torrent PLAY lifecycle and permanent download controls.",
+  "description": "Capabilities for the main Netfly window (local + PWA distante Railway) PHASE 6.1 : F11 plein écran autorisé depuis la PWA distante.",
   "windows": [
     "main"
   ],
@@ -38,6 +38,7 @@
     "allow-jvm-search-plugins",
     "allow-jvm-load-links",
     "allow-jvm-extract-url",
+    "allow-torrent-preview",
     "allow-torrent-add",
     "allow-torrent-stream-url",
     "allow-mpv-play",
@@ -67,7 +68,6 @@
     "core:window:allow-set-position",
     "allow-torrent-prepare",
     "allow-torrent-play-heartbeat",
-    "allow-torrent-play-stop",
-    "allow-torrent-preview"
+    "allow-torrent-play-stop"
   ]
 }
