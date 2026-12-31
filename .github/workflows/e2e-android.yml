@@ -195,7 +195,7 @@ jobs:
     # sans GPU atteint désormais ~20 min (QA 2026-12 : « fiche 1/10 OK —
     # process vivant » à T-25 min, timeout avant la fin de la navigation).
     # Les budgets 75 puis 100 min annulaient le job sans verdict.
-    timeout-minutes: 130
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -225,13 +225,13 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
-          NETFLY_PWA_URL: https://netfly-pwa-temp-production.up.railway.app
+          NETFLY_PWA_URL: https://deploy-preview-93--netflystreaming517.netlify.app
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
+          target: default
           disable-linux-hw-accel: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none -memory 2048 -cores 2
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none -memory 4096 -cores 2
           disable-animations: true
           script: bash e2e/android/run_e2e.sh a1
 
