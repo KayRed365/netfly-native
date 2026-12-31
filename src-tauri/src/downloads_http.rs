@@ -32,7 +32,7 @@ use tauri::{AppHandle, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex as AsyncMutex;
 
-const BFF_REFERER: &str = "https://netfly-pwa-temp-production.up.railway.app/";
+const BFF_REFERER: &str = "https://netfly.netflyapp.workers.dev/";
 /// Taille minimale crédible d'une vidéo directe quand le serveur n'annonce
 /// pas de Content-Length : en dessous, c'est presque sûr une page d'erreur ou
 /// une réponse tronquée — on refuse de l'appeler « téléchargement terminé ».

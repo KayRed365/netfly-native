@@ -24,7 +24,11 @@ sleep 1
 # Appium 2.x : les drivers 10.x exigent le serveur ^4 ; 4.2.9 est la dernière
 # version compatible avec un serveur 2.x (^2.4.1 || ^3.0.0-beta.0).
 npm install --no-save --no-audit --no-fund appium@2 webdriverio
-npx appium driver install --source npm appium-uiautomator2-driver@4.2.9
+if npx appium driver list --installed 2>/dev/null | grep -q "uiautomator2"; then
+  echo "UiAutomator2 déjà installé — aucune seconde installation"
+else
+  npx appium driver install --source npm appium-uiautomator2-driver@4.2.9
+fi
 npx appium driver list --installed
 npx appium --relaxed-security > "$OUT/appium.log" 2>&1 &
 APPIUM_PID=$!

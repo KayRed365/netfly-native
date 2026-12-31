@@ -1,3 +1,9 @@
+# Lot 1.1 — le moteur torrent est isolé dans un crate membre du workspace :
+# `cargo test -p netfly-torrent-engine` exécute les tests d'intégration librqbit
+# SANS compiler le crate Tauri (aucune dépendance GTK/WebKit nécessaire).
+[workspace]
+members = [".", "engine"]
+
 [package]
 name = "netfly-native"
 version = "0.1.0"
@@ -50,6 +56,9 @@ once_cell = "1"
 # P2P engine: librqbit (pure Rust BitTorrent client), range streaming.
 # "rust-tls" instead of "default-tls" for the same openssl reason.
 librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
+
+# Lot 1.1 — moteur torrent isolé (PLAY/DOWNLOAD, matching épisode, lifecycle).
+netfly-torrent-engine = { path = "engine" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # ExoPlayer bridge. Only Android has a Kotlin side; on desktop the crate is

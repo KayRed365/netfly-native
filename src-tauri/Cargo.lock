@@ -2956,6 +2956,7 @@ dependencies = [
  "dirs 5.0.1",
  "librqbit",
  "log",
+ "netfly-torrent-engine",
  "once_cell",
  "reqwest 0.12.28",
  "serde",
@@ -2974,24 +2975,21 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "netfly-torrent-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "librqbit",
+ "librqbit-core",
+ "librqbit-sha1-wrapper",
  "log",
- "once_cell",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-android-installer",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-http",
- "tauri-plugin-log",
- "tauri-plugin-netflyplayer",
- "tauri-plugin-process",
- "tauri-plugin-shell",
- "tauri-plugin-updater",
- "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]

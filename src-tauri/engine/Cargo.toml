@@ -1,0 +1,33 @@
+[package]
+name = "netfly-torrent-engine"
+version = "0.1.0"
+description = "Netfly torrent engine core: strict PLAY/DOWNLOAD isolation, episode matching, play lifecycle (Lot 1.1)"
+edition = "2021"
+rust-version = "1.77"
+
+[dependencies]
+# MÊMES features que le crate Tauri (source de vérité src-tauri/Cargo.toml) :
+# rust-tls, pas de features par défaut — le graphe reste sans openssl-sys
+# (cross-compile Android). Les tests d'intégration compilent donc EXACTEMENT
+# la configuration de production de librqbit.
+librqbit = { version = "9", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+# Parseur des announce URLs (trackers statiques de la session, identiques à
+# la configuration historique de torrent.rs).
+url = "2"
+# Id20/Id32 (info-hash magnet) — même version que la dépendance transitive de
+# librqbit 9 (aucun build supplémentaire).
+librqbit-core = { version = "9", default-features = false }
+# Erreurs anyhow (même dépendance que le crate Tauri).
+anyhow = "1"
+
+[dev-dependencies]
+# Test d'intégration L1.6 : génération locale d'un .torrent multi-fichiers
+# (construction bencode + SHA1 des pièces).
+# Features ALIGNÉES sur la production : librqbit(rust-tls) active
+# sha1w/sha1-ring — déclarer le wrapper avec ses features par défaut
+# (sha1-crypto-hash) créerait une double définition Sha1 (E0428).
+librqbit-sha1-wrapper = { version = "9", default-features = false, features = ["sha1-ring"] }

@@ -93,6 +93,10 @@ jobs:
         shell: bash
         working-directory: src-tauri
         run: cargo check --color never 2>&1 | tee ../rust.log
+      - name: Test real librqbit torrent engine (unit + integration)
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test -p netfly-torrent-engine --locked -- --nocapture
       - name: Post failing log to PR
         if: failure() && github.event_name == 'pull_request'
         env:

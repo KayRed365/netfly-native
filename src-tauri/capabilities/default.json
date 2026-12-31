@@ -7,8 +7,8 @@
   ],
   "remote": {
     "urls": [
-      "https://netfly-pwa-temp-production.up.railway.app/*",
-      "https://netfly-pwa-temp-production.up.railway.app"
+      "https://netfly.netflyapp.workers.dev/*",
+      "https://netfly.netflyapp.workers.dev"
     ]
   },
   "permissions": [
@@ -38,6 +38,7 @@
     "allow-jvm-search-plugins",
     "allow-jvm-load-links",
     "allow-jvm-extract-url",
+    "allow-torrent-preview",
     "allow-torrent-add",
     "allow-torrent-stream-url",
     "allow-mpv-play",
@@ -64,6 +65,9 @@
     "core:window:allow-inner-size",
     "core:window:allow-set-decorations",
     "core:window:allow-set-resizable",
-    "core:window:allow-set-position"
+    "core:window:allow-set-position",
+    "allow-torrent-prepare",
+    "allow-torrent-play-heartbeat",
+    "allow-torrent-play-stop"
   ]
 }
