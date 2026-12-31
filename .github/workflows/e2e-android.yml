@@ -227,7 +227,9 @@ jobs:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
           NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
         with:
-          api-level: 34
+          # Android 9 / API 28 = version minimale réellement utilisée sur le S8.
+          # Ce smoke test vérifie les API optionnelles et le runtime sur le niveau cible.
+          api-level: 28
           arch: x86_64
           target: default
           disable-linux-hw-accel: false
