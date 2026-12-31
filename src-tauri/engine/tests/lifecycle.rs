@@ -793,8 +793,11 @@ async fn permanent_download_pause_resume_sont_operationnels() {
         .expect("add permanent download");
     assert!(engine.pause(&dir, &download.id).await.expect("pause download"));
     let paused = engine.status(&download.id).await.expect("status after pause");
-    assert!(paused.paused, "le statut doit confirmer la pause");
+    assert!(paused.paused, "le statut doit confirmer la pause immédiatement");
+    assert_eq!(paused.state, "paused");
+
     assert!(engine.resume(&dir, &download.id).await.expect("resume download"));
     let resumed = engine.status(&download.id).await.expect("status after resume");
-    assert!(!resumed.paused, "le statut doit confirmer la reprise");
+    assert!(!resumed.paused, "le statut doit confirmer la reprise immédiatement");
+    assert_ne!(resumed.state, "paused");
 }

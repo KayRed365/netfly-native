@@ -1152,7 +1152,17 @@ impl Engine {
     /// Statut réel d'un torrent (lecture seule).
     pub async fn status(&self, id: &str) -> Option<TorrentStatus> {
         let handle = self.handles.lock().await.get(id).cloned()?;
-        Some(stats_to_status(id, handle.stats()))
+        let mut status = stats_to_status(id, handle.stats());
+        // librqbit exposes the authoritative pause state on ManagedTorrent.
+        // TorrentStats may lag behind pause()/unpause(), so do not make the UI
+        // wait for the next statistics snapshot to reflect a user action.
+        status.paused = handle.is_paused();
+        if status.paused {
+            status.state = "paused".to_string();
+        } else if status.state == "paused" {
+            status.state = "live".to_string();
+        }
+        Some(status)
     }
 
     /// Pause d'un téléchargement PERMANENT. REFUSÉE sur une session PLAY
