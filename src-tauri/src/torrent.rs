@@ -54,6 +54,17 @@ pub async fn torrent_add(
 /// L1.2/L1.3 — préparation d'une lecture PLAY : add paused, matching STRICT
 /// du titre/saison/épisode, candidats structurés si ambiguïté, sélection
 /// manuelle via `fileIndex`, validation stricte côté moteur.
+/// Inspecte les métadonnées sans démarrer un téléchargement permanent.
+#[tauri::command]
+pub async fn torrent_preview(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<eng::TorrentPreview, String> {
+    let engine = ensure(&app, &state).await?;
+    engine.preview_files(&source).await
+}
+
 #[tauri::command]
 pub async fn torrent_prepare(
     app: tauri::AppHandle,
