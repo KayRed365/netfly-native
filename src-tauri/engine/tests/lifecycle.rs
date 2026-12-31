@@ -372,6 +372,50 @@ async fn l17_retry_prepare_ne_cree_pas_de_doublon() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn l17_concurrent_prepare_same_infohash_is_idempotent() {
+    let (engine, dir) = start_engine("l17-concurrent-prepare").await;
+    let src = build_single_torrent(&dir);
+    let source_a = src.to_string_lossy().to_string();
+    let source_b = source_a.clone();
+    let engine_a = engine.clone();
+    let engine_b = engine.clone();
+    let request_a = req("Solo Show", Some(1), Some(1));
+    let request_b = req("Solo Show", Some(1), Some(1));
+
+    // Simule deux callbacks natifs qui arrivent presque simultanément
+    // (ex. rechargement WebView alors que le premier invoke est encore actif).
+    let (out_a, out_b) = tokio::join!(
+        async move {
+            engine_a
+                .prepare_play(&source_a, &request_a, None, None)
+                .await
+                .expect("prepare A")
+        },
+        async move {
+            engine_b
+                .prepare_play(&source_b, &request_b, None, None)
+                .await
+                .expect("prepare B")
+        }
+    );
+
+    let (play_a, torrent_a) = match out_a {
+        PrepareOutcome::Ready { play_id, torrent_id, .. } => (play_id, torrent_id),
+        other => panic!("A: attendu Ready, obtenu {other:?}"),
+    };
+    let (play_b, torrent_b) = match out_b {
+        PrepareOutcome::Ready { play_id, torrent_id, .. } => (play_id, torrent_id),
+        other => panic!("B: attendu Ready, obtenu {other:?}"),
+    };
+    assert_eq!(play_a, play_b, "les deux appels doivent partager le même play_id");
+    assert_eq!(torrent_a, torrent_b, "les deux appels doivent partager le même torrent");
+    engine
+        .session
+        .with_torrents(|t| assert_eq!(t.count(), 1, "un seul torrent dans librqbit"));
+    assert!(engine.play_stop(&play_a).await.expect("stop"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn l17_heartbeat_prolonge_et_reaper_tue_apres_timeout() {
     let (engine, dir) = start_engine("l17b").await;
     let src = build_single_torrent(&dir);
