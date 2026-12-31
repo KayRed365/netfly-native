@@ -588,6 +588,7 @@ pub async fn repo_install_all(
     let mut installed = Vec::new();
     let mut done = 0usize;
     let total_conflicts = skipped_conflicts.len();
+    let mut failed_plugins = skipped_conflicts.clone();
     for name in &skipped_conflicts {
         done += 1;
         let _ = app.emit(
@@ -617,12 +618,14 @@ pub async fn repo_install_all(
                 installed.push(plugin);
             }
             Ok((plugin, _dest, Err(e))) => {
+                failed_plugins.push(format!("{}: {}", plugin.name, e));
                 let _ = app.emit(
                     "plugin-install-progress",
                     InstallProgress { repo: &repo_url, name: &plugin.name, done, total, ok: false, error: Some(e) },
                 );
             }
             Err(e) => {
+                failed_plugins.push(format!("worker: {e}"));
                 let _ = app.emit(
                     "plugin-install-progress",
                     InstallProgress { repo: &repo_url, name: "", done, total, ok: false, error: Some(e.to_string()) },
@@ -634,6 +637,15 @@ pub async fn repo_install_all(
     write_manifest(&manifest_path, &map)?;
     if total_conflicts > 0 {
         log::warn!("[plugins] {} plugin(s) de {} ignoré(s) pour conflit de nom (aucun fichier écrasé)", total_conflicts, repo_url);
+    }
+    if !failed_plugins.is_empty() {
+        let preview = failed_plugins.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
+        return Err(format!(
+            "{} plugin(s) non installés depuis {} : {}",
+            failed_plugins.len(),
+            repo_url,
+            preview
+        ));
     }
     Ok(installed)
 }
