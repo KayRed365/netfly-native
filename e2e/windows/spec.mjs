@@ -93,29 +93,26 @@ const run = async () => {
   console.log('[e2e-windows] session WebDriver ouverte');
 
   try {
-    // 1. Écran ToS : le WebView a chargé la PWA Railway.
-    const tos = await findByTextOrSelector(browser, '[data-testid="tos-checkbox"]', 'Bienvenue sur Netfly', 60_000);
-    await tos.waitForDisplayed({ timeout: 60_000 });
+    // 1. Attendre le rendu de la PWA. Le preview peut être construit avec
+    //    VITE_E2E=1, auquel cas TermsGate masque volontairement le ToS.
+    await browser.waitUntil(async () => browser.execute(() =>
+      document.readyState === 'complete' && !!document.querySelector('#root') &&
+      (document.querySelector('[data-testid="tos-checkbox"]') ||
+       document.querySelector('main') || document.body.innerText.length > 20)
+    ), { timeout: 60_000, timeoutMsg: 'La PWA ne rend aucun contenu exploitable dans WebView2' });
 
-    // 2. Coche la checkbox ToS : le testid est prioritaire ; sinon la première
-    //    checkbox visible de la page (cliquer le titre ne la bascule pas).
-    //    Puis le bouton « Accepter et continuer » (activé une fois cochée).
-    let checked = false;
-    const cbByTestId = await browser.$('[data-testid="tos-checkbox"]');
-    try {
-      await cbByTestId.waitForDisplayed({ timeout: 8_000 });
+    // 2. Accepter les conditions uniquement si le preview les affiche.
+    //    VITE_E2E=1 les désactive explicitement : dans ce cas on continue.
+    const cbByTestId = await browser.$('[data-testid="tos-checkbox"]', { strict: false });
+    if (await cbByTestId.isDisplayed().catch(() => false)) {
       await cbByTestId.click();
-      checked = true;
-    } catch { /* testid absent ou non affiché */ }
-    if (!checked) {
-      const cb = await browser.$('input[type="checkbox"]');
-      await cb.waitForDisplayed({ timeout: 15_000 });
-      await cb.click();
+      const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
+      await accept.waitForEnabled({ timeout: 15_000 });
+      await accept.click();
+      console.log('[e2e-windows] ToS accepté');
+    } else {
+      console.log('[e2e-windows] ToS absent : build E2E ou conditions déjà acceptées');
     }
-    const accept = await findByTextOrSelector(browser, '[data-testid="tos-accept"]', 'Accepter et continuer', 20_000);
-    await accept.waitForEnabled({ timeout: 15_000 });
-    await accept.click();
-    console.log('[e2e-windows] ToS accepté');
 
     // 3. Session pré-semmée : jeton + miroir local, puis rechargement.
     const account = await accountPromise;
@@ -137,9 +134,28 @@ const run = async () => {
     await browser.url(`${PWA_URL}/?native=1&ci=${Date.now()}`);
 
     // 4. Sélecteur de profil : notre unique profil, puis la navbar.
-    const profileCard = await browser.$(`//button[contains(@class,"pf-card")][.//span[contains(text(),"${account.profileName}")]]`, { strict: false });
-    await profileCard.waitForDisplayed({ timeout: 60_000 });
-    await profileCard.click();
+    // Le markup du sélecteur de profil peut varier : ne pas dépendre d'un
+    // <span> précis. Chercher le bouton par classe + texte visible.
+    await browser.waitUntil(async () => browser.execute((name) => {
+      const card = [...document.querySelectorAll('button')].find((el) =>
+        String(el.className).includes('pf-card') && el.innerText.includes(name)
+      );
+      if (card) { card.click(); return true; }
+      return false;
+    }, account.profileName), {
+      timeout: 60_000,
+      timeoutMsg: 'Profil CI introuvable dans le sélecteur',
+    }).catch(async (error) => {
+      const diag = await browser.execute(() => ({
+        url: location.href, title: document.title,
+        root: !!document.querySelector('#root'),
+        appRoot: !!document.querySelector('[data-testid="app-root"]'),
+        text: (document.body?.innerText || '').slice(0, 1600),
+      })).catch(() => null);
+      console.error('[e2e-windows] DOM diagnostic:', JSON.stringify(diag));
+      throw error;
+    });
+    console.log('[e2e-windows] profil CI sélectionné via DOM');
     // navbar : le lien « Accueil » — nœud feuille unique (les 7 <a> du nav
     // violeraient le strict mode d'un sélecteur CSS multi-match).
     const navbar = await browser.$('(//*[contains(normalize-space(text()), "Accueil")])[1]', { strict: false });
@@ -147,7 +163,19 @@ const run = async () => {
     console.log('[e2e-windows] profil choisi, navbar visible');
 
     // 5. Page Extensions + synchronisation.
-    await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
+    // Navigation SPA only: browser.url() reloads the WebView and resets the
+    // in-memory active profile, so ProfileGate covers /extensions and the
+    // native sync control never mounts. Keep the authenticated/profile context.
+    await browser.execute(() => {
+      const next = new URL('/extensions', window.location.origin);
+      next.searchParams.set('native', '1');
+      next.searchParams.set('ci', String(Date.now()));
+      window.history.pushState({}, '', next.pathname + next.search);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    });
+    await browser.waitUntil(async () => browser.execute(() =>
+      location.pathname === '/extensions' && !!document.querySelector('#root')
+    ), { timeout: 30_000, timeoutMsg: 'navigation SPA vers /extensions non appliquée' });
     const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
     await syncBtn.waitForEnabled({ timeout: 60_000 });
 
