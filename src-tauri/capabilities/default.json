@@ -67,6 +67,7 @@
     "core:window:allow-set-position",
     "allow-torrent-prepare",
     "allow-torrent-play-heartbeat",
-    "allow-torrent-play-stop"
+    "allow-torrent-play-stop",
+    "allow-torrent-preview"
   ]
 }
