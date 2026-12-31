@@ -198,10 +198,12 @@ const run = async () => {
             return false;
           }
           const lmk = out.split('\n').filter((l) => /ai\.netfly\.app/.test(l) && /Kill|killing|lowmemorykiller|lmkd/i.test(l));
-          console.log(lmk.length > 0
-            ? `[e2e-android] preuve LMK (${lmk.length} ligne(s)) : ${lmk[0].trim().slice(0, 140)}`
-            : '[e2e-android] process disparu SANS trace fatale dans logcat — mort infra (LMK/cgroup silencieux), pas un crash applicatif');
-          return true;
+          if (lmk.length > 0) {
+            console.log(`[e2e-android] preuve LMK (${lmk.length} ligne(s)) : ${lmk[0].trim().slice(0, 140)}`);
+            return true;
+          }
+          console.warn('[e2e-android] aucune trace fatale ni preuve LMK : cause indéterminée, ne pas classer comme succès infra');
+          return false;
         } catch { return false; }
       };
       for (const href of hrefs.slice(0, 10)) {
@@ -238,7 +240,7 @@ const run = async () => {
                 console.log(`[e2e-android] mort infra (pas de trace fatale) après ${opened} fiche(s) sans crash applicatif — arrêt propre`);
                 break;
               }
-              throw new Error(`process mort après l'ouverture de la fiche ${href} (trace fatale : crash confirmé)`);
+              throw new Error(`process ou émulateur indisponible après l'ouverture de la fiche ${href} (cause non prouvée)`);
             }
             console.log(`[e2e-android] fiche ${href} non montée en 90 s mais process vivant — reprise ${tryN}/1`);
           }
