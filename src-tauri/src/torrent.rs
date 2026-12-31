@@ -197,11 +197,18 @@ pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<eng::DownloadEn
     // Lier le State à une variable : le temporaire de app.state() serait
     // libéré en fin d'instruction (E0716 — signalé par la CI Linux).
     let app_state = app.state::<AppState>();
-    let state_guard = app_state.torrents.lock().await;
-    match state_guard.as_ref() {
-        Some(engine) => Ok(engine.list_downloads(&data_dir)),
-        None => Ok(eng::Engine::list_downloads_standalone(&data_dir)),
-    }
+    let mut entries = {
+        let state_guard = app_state.torrents.lock().await;
+        match state_guard.as_ref() {
+            Some(engine) => engine.list_downloads(&data_dir),
+            None => eng::Engine::list_downloads_standalone(&data_dir),
+        }
+    };
+    // Le registre librqbit ne contient pas les tâches HTTP/HLS : fusionner
+    // explicitement les téléchargements directs et HLS natifs.
+    entries.extend(crate::downloads_http::list_http_downloads().await);
+    entries.sort_by(|a, b| b.added_ms.cmp(&a.added_ms));
+    Ok(entries)
 }
 
 /// L1.5 — Suppression FIABLE : arrêt RÉEL du torrent librqbit vérifié AVANT
@@ -211,10 +218,15 @@ pub async fn downloads_list(app: tauri::AppHandle) -> Result<Vec<eng::DownloadEn
 pub async fn downloads_delete(app: tauri::AppHandle, name: String) -> Result<bool, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
     let app_state = app.state::<AppState>();
-    let state_guard = app_state.torrents.lock().await;
-    match state_guard.as_ref() {
-        Some(engine) => engine.delete_download(&data_dir, &name).await,
-        // Sans moteur démarré : rien d'actif à arrêter — retrait JSON/fichier.
-        None => eng::Engine::delete_download_standalone(&data_dir, &name),
+    let torrent_deleted = {
+        let state_guard = app_state.torrents.lock().await;
+        match state_guard.as_ref() {
+            Some(engine) => engine.delete_download(&data_dir, &name).await?,
+            None => eng::Engine::delete_download_standalone(&data_dir, &name)?,
+        }
+    };
+    if torrent_deleted {
+        return Ok(true);
     }
+    crate::downloads_http::delete_http_download(&name).await
 }
