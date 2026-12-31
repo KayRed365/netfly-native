@@ -21,8 +21,8 @@ jobs:
     env:
       RUST_BACKTRACE: "1"
       NETFLY_EXE: src-tauri/target/release/netfly-native.exe
-      # Cross-repo PR #41 integration: test against PWA PR #93 preview, not stale Railway production.
-      NETFLY_PWA_URL: https://deploy-preview-93--netflystreaming517.netlify.app
+      # Cross-repo PR #41 integration: test against Cloudflare production PWA, not stale Railway or Netlify preview.
+      NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
