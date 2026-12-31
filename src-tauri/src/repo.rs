@@ -588,7 +588,9 @@ pub async fn repo_install_all(
     let mut installed = Vec::new();
     let mut done = 0usize;
     let total_conflicts = skipped_conflicts.len();
-    let mut failed_plugins = skipped_conflicts.clone();
+    // Name conflicts are reported through progress/logs but are not network
+    // download failures; only failed downloads make the repo sync partial.
+    let mut failed_plugins: Vec<String> = Vec::new();
     for name in &skipped_conflicts {
         done += 1;
         let _ = app.emit(
