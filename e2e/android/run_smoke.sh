@@ -8,6 +8,20 @@ APK="${NETFLY_APK:-netfly-e2e.apk}"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
+# Stream logcat from before launch; a post-crash "logcat -d" can be empty
+# when adb disconnects at the same time as the process.
+adb logcat -c >/dev/null 2>&1 || true
+adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
+LOGCAT_PID=$!
+stop_logcat() {
+  if [ -n "${LOGCAT_PID:-}" ]; then
+    kill "$LOGCAT_PID" 2>/dev/null || true
+    wait "$LOGCAT_PID" 2>/dev/null || true
+    LOGCAT_PID=""
+  fi
+}
+trap stop_logcat EXIT
+
 adb_timeout() {
   local seconds="$1"; shift
   timeout --kill-after=5s "${seconds}s" adb "$@"
@@ -33,8 +47,8 @@ STATE="$(adb_timeout 20 get-state | tr -d '\r')"
 test "$STATE" = "device" || { echo "::error::Emulator disconnected after launch"; exit 1; }
 PID="$(adb_timeout 20 shell pidof ai.netfly.app 2>/dev/null | tr -d '\r' || true)"
 if [ -z "$PID" ]; then
-  timeout --kill-after=5s 20s adb logcat -d -v time > "$OUT/logcat.txt" 2>&1 || true
-  grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal|SIGSEGV" "$OUT/logcat.txt" | tail -n 60 || true
+  stop_logcat
+  grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal|SIGSEGV|am_crash|am_anr" "$OUT/logcat.txt" | tail -n 100 || true
   echo "::error::Netfly process exited after launch."
   exit 1
 fi
@@ -64,8 +78,8 @@ if [ -z "$PID2" ]; then
   exit 1
 fi
 
-timeout --kill-after=5s 20s adb logcat -d -v time > "$OUT/logcat.txt" 2>&1 || true
-if grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal.*ai\.netfly\.app|SIGSEGV.*netfly" "$OUT/logcat.txt" >/dev/null 2>&1; then
+stop_logcat
+if grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal.*ai\.netfly\.app|SIGSEGV.*netfly|am_crash|am_anr" "$OUT/logcat.txt" >/dev/null 2>&1; then
   echo "::error::Fatal Android crash detected."
   grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal.*ai\.netfly\.app|SIGSEGV.*netfly" "$OUT/logcat.txt" | tail -n 80
   exit 1
