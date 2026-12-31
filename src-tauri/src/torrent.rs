@@ -160,6 +160,71 @@ async fn ensure_engine(
     Ok((session, download_dir, port, handles))
 }
 
+/// Prévisualise un torrent sans lancer le téléchargement (librqbit list_only).
+/// La PWA peut donc demander les fichiers choisis AVANT de démarrer le torrent.
+#[derive(Debug, Serialize)]
+pub struct TorrentPreview {
+    pub name: Option<String>,
+    pub files: Vec<TorrentFileInfo>,
+}
+
+#[tauri::command]
+pub async fn torrent_preview(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<TorrentPreview, String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
+    let downloads = data_dir.join("Downloads");
+    let (session, _, _, _) = ensure_engine(&state.torrents, &downloads).await?;
+    let add = if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
+        AddTorrent::from_url(source)
+    } else {
+        let bytes = std::fs::read(&source).map_err(|e| format!("cannot read {source}: {e}"))?;
+        AddTorrent::from_bytes(bytes)
+    };
+    let response = session
+        .add_torrent(add, Some(AddTorrentOptions {
+            list_only: true,
+            ..Default::default()
+        }))
+        .await
+        .map_err(|e| format!("could not inspect torrent: {e:#}"))?;
+    match response {
+        AddTorrentResponse::ListOnly(list) => {
+            let name = list.info.name().map(|value| value.to_string());
+            let files = list.info.iter_file_details().enumerate().map(|(index, file)| TorrentFileInfo {
+                index,
+                name: file.filename.to_string(),
+                size_bytes: file.len,
+            }).collect();
+            Ok(TorrentPreview { name, files })
+        }
+        AddTorrentResponse::AlreadyManaged(_, handle) => {
+            // list_only can return AlreadyManaged when the magnet is already
+            // active. Reuse its metadata without starting or changing a task.
+            let name = handle.name();
+            let files = handle
+                .with_metadata(|m| {
+                    m.file_infos
+                        .iter()
+                        .enumerate()
+                        .map(|(index, file)| TorrentFileInfo {
+                            index,
+                            name: file.relative_filename.display().to_string(),
+                            size_bytes: file.len,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|e| format!("torrent metadata not ready: {e:#}"))?;
+            Ok(TorrentPreview { name, files })
+        }
+        AddTorrentResponse::Added(_, _) => {
+            Err("torrent preview unexpectedly started a download".into())
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn torrent_add(
     app: tauri::AppHandle,

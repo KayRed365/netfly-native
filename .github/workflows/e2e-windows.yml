@@ -21,6 +21,8 @@ jobs:
     env:
       RUST_BACKTRACE: "1"
       NETFLY_EXE: src-tauri/target/release/netfly-native.exe
+      # Cross-repo PR #41 integration: test against PWA PR #93 preview, not stale Railway production.
+      NETFLY_PWA_URL: https://deploy-preview-93--netflystreaming517.netlify.app
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,32 +32,36 @@ jobs:
       # Pas de rust-cache : avec un Cargo.lock committé, un build froid est
       # reproductible et évite les incohérences de fingerprints.
 
-      # generate_context! embarque ../dist : le frontend doit être construit
-      # avant cargo build, même si la fenêtre charge l'URL Railway.
       - name: Frontend (dist)
         shell: bash
         run: |
           npm install --no-audit --no-fund
           npm run build
 
-      # tauri-build exige icons/icon.ico pour la ressource Windows
       - name: Icônes (offline, scripts/make_icon.py)
         shell: bash
         run: |
           python scripts/make_icon.py
           npx tauri icon app-icon.png
 
-      # build RELEASE : le CRT debug (vcruntime140d.dll) n'est pas présent
-      # system-wide sur les runners GH et l'EXE debug meurt au chargement
-      # (session WebDriver jamais créée, DevToolsActivePort absent).
-      # CI uniquement : wry écrase WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS (posé
-      # par msedgedriver) via l'API options — on ouvre donc le CDP via la
-      # config embarquée. Les builds production (build-exe) ne sont pas touchés.
-      - name: "CI uniquement : CDP WebDriver sur la fenêtre main"
+      # CI uniquement : forcer la fenêtre native sur le MÊME origin que le
+      # preview utilisé par le test. Sinon localStorage est écrit sur Railway,
+      # puis le navigateur bascule vers Netlify : le token devient invisible.
+      # On garde le port CDP nécessaire à tauri-driver.
+      - name: "CI uniquement : URL PWA + CDP WebDriver"
         shell: bash
         run: |
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));const w=c.app.windows[0];w.additionalBrowserArgs='--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0';fs.writeFileSync(p,JSON.stringify(c,null,2))"
-          grep -n additionalBrowserArgs src-tauri/tauri.conf.json
+          node - <<'NODE'
+          const fs = require('fs');
+          const p = 'src-tauri/tauri.conf.json';
+          const c = JSON.parse(fs.readFileSync(p, 'utf8'));
+          const w = c.app.windows[0];
+          const base = process.env.NETFLY_PWA_URL.replace(/\/$/, '');
+          w.url = base + '/?native=1';
+          w.additionalBrowserArgs = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0';
+          fs.writeFileSync(p, JSON.stringify(c, null, 2));
+          console.log('E2E PWA origin:', w.url);
+          NODE
 
       - name: Cargo build (release, custom-protocol)
         shell: bash
@@ -69,12 +75,6 @@ jobs:
         shell: bash
         run: npm install --no-save --no-audit --no-fund webdriverio
 
-      # FIX 16/12 (run 49814117411) : tauri-driver télécharge le DERNIER
-      # msedgedriver (159) alors que le runtime WebView2 de l'image runner est
-      # plus ancien (158) → « session not created: This version of Microsoft
-      # Edge WebDriver only supports Microsoft Edge version 159 ». On épingla
-      # le driver sur la version EXACTE du runtime installé, et on le passe à
-      # tauri-driver via --native-driver (pas de téléchargement auto).
       - name: Pin msedgedriver to the WebView2 runtime version
         shell: pwsh
         run: |
@@ -127,25 +127,17 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          # tauri-plugin-log LogDir = app_log_dir : sous Windows c'est
-          # %LOCALAPPDATA%\{identifier}\logs (v2) — chercher les variantes.
           for d in "${LOCALAPPDATA//\\//}/ai.netfly.app/logs" "${APPDATA//\\//}/ai.netfly.app/logs" "${LOCALAPPDATA//\\//}/Netfly/logs" "${APPDATA//\\//}/Netfly/logs"; do
             if [ -f "$d/app.log" ]; then
-              echo "== $d =="
               cp "$d/app.log" out/app.log
               break
             fi
           done
-          [ -f out/app.log ] || { echo "app.log absent (répertoires explorés :)" | tee out/app.log.absent; ls "${LOCALAPPDATA//\\//}" 2>/dev/null | grep -i -E "netfly|ai\.netfly" >> out/app.log.absent || true; ls "${APPDATA//\\//}" 2>/dev/null | grep -i -E "netfly|ai\.netfly" >> out/app.log.absent || true; }
+          [ -f out/app.log ] || { echo "app.log absent" | tee out/app.log.absent; }
           CRASH="${TEMP//\\//}/netfly-crash.log"
           [ -f "$CRASH" ] && cp "$CRASH" out/netfly-crash.log || true
           [ -f driver.log ] && cp driver.log out/
-          [ -f "${TEMP//\\//}/netfly-e2e-start.txt" ] && cp "${TEMP//\\//}/netfly-e2e-start.txt" out/ || echo "(pas de trace de démarrage E2E)"
-          # Diagnostic CDP : où l'EXE a-t-il (ou pas) créé DevToolsActivePort ?
-          find src-tauri/target/release -maxdepth 2 -name 'DevToolsActivePort' -print 2>/dev/null || true
-          for d in src-tauri/target/release/*.WebView2; do
-            [ -d "$d" ] && { echo "== $d =="; ls -la "$d" | head -15; cat "$d/DevToolsActivePort" 2>/dev/null || true; }
-          done
+          [ -f "${TEMP//\\//}/netfly-e2e-start.txt" ] && cp "${TEMP//\\//}/netfly-e2e-start.txt" out/ || true
           ls -la out
 
       - name: Upload artefacts (app.log, driver.log)

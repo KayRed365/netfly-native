@@ -195,7 +195,7 @@ jobs:
     # sans GPU atteint désormais ~20 min (QA 2026-12 : « fiche 1/10 OK —
     # process vivant » à T-25 min, timeout avant la fin de la navigation).
     # Les budgets 75 puis 100 min annulaient le job sans verdict.
-    timeout-minutes: 130
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -219,73 +219,29 @@ jobs:
         run: |
           sudo chmod 666 /dev/kvm
           ls -l /dev/kvm
-      - name: E2E sur l'émulateur
-        id: e2e1
-        # Une instabilité émulateur ne doit pas rouger le job : la reprise
-        # ci-dessous rejoue sur un émulateur NEUF et fait foi.
-        continue-on-error: true
-        timeout-minutes: 35
+      - name: E2E sur un émulateur (une tentative, verdict strict)
+        id: e2e
+        timeout-minutes: 40
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
+          NETFLY_PWA_URL: https://deploy-preview-93--netflystreaming517.netlify.app
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
-          # ubuntu-26.04 : l'auto-détection du helper désactive l'accélération
-          # -> l'émulateur x86_64 meurt (« -accel off is not supported »).
+          target: default
           disable-linux-hw-accel: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none -memory 4096 -cores 2
           disable-animations: true
           script: bash e2e/android/run_e2e.sh a1
-      # Les émulateurs GH meurent parfois en cours de session (process disparu,
-      # device offline) : nouvelle tentative sur un émulateur NEUF.
-      - name: E2E sur l'émulateur (reprise après instabilité)
-        if: steps.e2e1.outcome == 'failure'
-        id: e2e2
-        continue-on-error: true
-        timeout-minutes: 35
-        uses: reactivecircus/android-emulator-runner@v2
-        env:
-          NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          disable-linux-hw-accel: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
-          disable-animations: true
-          script: bash e2e/android/run_e2e.sh a2
-      # Troisième émulateur frais : les sessions Appium/WebView meurent encore
-      # sur les runners sans accélération GPU (runs 49106727122 / 49110370490 :
-      # « session is either terminated » juste après le ToS, deux fois de suite).
-      - name: E2E sur l'émulateur (reprise 2 après instabilité)
-        if: steps.e2e1.outcome == 'failure' || steps.e2e2.outcome == 'failure'
-        id: e2e3
-        continue-on-error: true
-        timeout-minutes: 35
-        uses: reactivecircus/android-emulator-runner@v2
-        env:
-          NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          disable-linux-hw-accel: false
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-metrics -camera-front none -camera-back none
-          disable-animations: true
-          script: bash e2e/android/run_e2e.sh a3
-      - name: Verdict (au moins un émulateur frais doit passer)
+
+      - name: Verdict Android (échec strict, aucune reprise trompeuse)
         if: always()
         run: |
-          OUT1="${{ steps.e2e1.outcome || 'skipped' }}"
-          OUT2="${{ steps.e2e2.outcome || 'skipped' }}"
-          OUT3="${{ steps.e2e3.outcome || 'skipped' }}"
-          echo "tentatives : a1=$OUT1 a2=$OUT2 a3=$OUT3"
-          if [ "$OUT1" = "success" ] || [ "$OUT2" = "success" ] || [ "$OUT3" = "success" ]; then
-            echo "e2e-android : PREUVES OK (au moins une tentative verte)"
-          else
-            echo "::error::les 3 émulateurs frais ont échoué (instabilité infra ou vraie régression)"
+          OUTCOME="${{ steps.e2e.outcome || 'skipped' }}"
+          echo "tentative Android : $OUTCOME"
+          if [ "$OUTCOME" != "success" ]; then
+            echo "::error::E2E Android non validé — aucune relance automatique ne transforme un crash en succès"
             exit 1
           fi
 

@@ -59,7 +59,10 @@ public final class ResolverServer {
         int registrySize = ExtractorChain.registry().size();
         System.out.println("[resolver] registre library-jvm chargé : " + registrySize + " extracteurs");
         HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 128);
-        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(Math.max(8, MAX_CONCURRENT * 2)));
+        // Keep health/ready requests responsive while saturated plugin calls are
+        // rejected quickly below. The old 8-thread pool plus 45s semaphore wait
+        // starved /health and caused Render to restart a healthy 324-extractor JVM.
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(Math.max(16, MAX_CONCURRENT * 4)));
         server.createContext("/", ex -> {
             try {
                 route(ex, registrySize);
@@ -404,7 +407,9 @@ public final class ResolverServer {
     private static boolean acquire(HttpExchange ex) throws IOException {
         IN_FLIGHT.incrementAndGet();
         try {
-            if (!GUARD.tryAcquire(45, java.util.concurrent.TimeUnit.SECONDS)) {
+            // Do not let queued extraction/plugin calls occupy every HTTP worker:
+            // fail fast under saturation so /health remains schedulable.
+            if (!GUARD.tryAcquire(1, java.util.concurrent.TimeUnit.SECONDS)) {
                 send(ex, 503, "{\"ok\":false,\"error\":\"surchargé\"}");
                 return false;
             }
