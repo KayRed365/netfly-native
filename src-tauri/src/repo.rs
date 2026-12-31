@@ -369,16 +369,19 @@ async fn resolve_repo(
     }
 
     let mut out = Vec::new();
+    let mut list_errors = Vec::new();
     for list_url in manifest.plugin_lists {
         let plugins: Vec<PluginDescriptor> = match get_with_retries(client, &list_url, 3).await {
             Ok(resp) => match json_or_diagnose(resp, "plugins.json", &list_url).await {
                 Ok(parsed) => parsed,
                 Err(e) => {
+                    list_errors.push(format!("{list_url}: {e}"));
                     log::warn!("liste {list_url} ignorée : {e}");
                     continue;
                 }
             },
             Err(e) => {
+                list_errors.push(format!("{list_url}: erreur réseau {e}"));
                 log::warn!("liste {list_url} ignorée : erreur réseau {e}");
                 continue;
             }
@@ -390,6 +393,12 @@ async fn resolve_repo(
                 out.push(plugin);
             }
         }
+    }
+    if out.is_empty() && !list_errors.is_empty() {
+        let preview = list_errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+        return Err(format!(
+            "aucun plugin récupéré depuis {repo_url} ; toutes les listes ont échoué : {preview}"
+        ));
     }
     Ok(out)
 }
