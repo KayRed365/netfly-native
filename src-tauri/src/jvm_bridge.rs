@@ -287,13 +287,16 @@ impl JvmBridge {
     #[cfg(not(target_os="android"))]
     { let _=&app; state.jvm.lock().await.send(serde_json::json!({"id":format!("plugin-{class_name}-{action}"),"action":"invoke","pluginPath":plugin_path,"className":class_name,"method":action,"args":args})).await }
 }
-/// Recherche multi-plugins. `timeout_ms` : borne par plugin (5000 ms par
-/// défaut). Sur Android le PREMIER search inclut la création de la session
-/// dex (purge odex + dex2oat + load()) — sur émulateur, 5 s ne suffisent pas
-/// (E2E « recherche .cs3 : 0 résultat ») : le PWA/E2E peut passer une borne
-/// plus large, plafonnée à 30 000 ms côté moteur.
+/// Délai par plugin. Le premier chargement Android inclut DexClassLoader,
+/// purge odex, dex2oat et load() : 5 s abandonnent régulièrement des plugins
+/// pourtant valides sur les appareils physiques modestes. Le desktop conserve
+/// son délai historique ; Android dispose de 20 s, toujours plafonnés à 30 s.
+fn default_search_timeout_ms(is_android: bool) -> u64 {
+    if is_android { 20_000 } else { 5_000 }
+}
+
 #[tauri::command] pub async fn jvm_search_plugins(app:AppHandle,state:State<'_,AppState>,plugins:Value,query:String,timeout_ms:Option<u64>)->Result<BridgeResponse,String>{
-    let timeout_ms=timeout_ms.unwrap_or(5000).clamp(500,30000);
+    let timeout_ms=timeout_ms.unwrap_or(default_search_timeout_ms(cfg!(target_os = "android"))).clamp(500,30000);
     #[cfg(target_os="android")]
     {
         // Android : recherche parallèle dans le moteur dex, puis diffusion de
@@ -355,12 +358,18 @@ impl JvmBridge {
 
 #[cfg(test)]
 mod tests {
-    use super::{diagnostics_excerpt, simplify_windows_verbatim, Value};
+    use super::{default_search_timeout_ms, diagnostics_excerpt, simplify_windows_verbatim, Value};
     use std::path::{Path, PathBuf};
 
     /// Preuve Kay 28/12 : la forme verbatim `\\?\C:\...` passée à `java -cp`
     /// produit ClassNotFoundException (entrée classpath ignorée). La
     /// normalisation doit la réduire à la forme DOS classique.
+    #[test]
+    fn android_gets_longer_cold_plugin_startup_budget() {
+        assert_eq!(default_search_timeout_ms(true), 20_000);
+        assert_eq!(default_search_timeout_ms(false), 5_000);
+    }
+
     #[test]
     fn verbatim_drive_is_simplified() {
         let p = Path::new(r"\\?\C:\Users\dell\AppData\Local\Netfly\resources\jvm-bridge.jar");
