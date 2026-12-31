@@ -99,13 +99,21 @@ struct RepoManifest {
 
 pub struct RepoManagerState {
     pub plugins_dir: PathBuf,
+    /// Serializes repository cache, plugin files and installed.json mutations.
+    /// Startup bootstrap and the Extensions screen can request the same sync
+    /// concurrently; without this lock both commands read stale manifests and
+    /// race while writing the same .cs3 files / installed.json.
+    operation_lock: tokio::sync::Mutex<()>,
 }
 
 impl RepoManagerState {
     pub fn new(data_dir: PathBuf) -> Self {
         let plugins_dir = data_dir.join("plugins");
         std::fs::create_dir_all(&plugins_dir).ok();
-        Self { plugins_dir }
+        Self {
+            plugins_dir,
+            operation_lock: tokio::sync::Mutex::new(()),
+        }
     }
 
     fn manifest_path(&self) -> PathBuf {
@@ -430,6 +438,7 @@ pub async fn repo_list_plugins(
     languages: Vec<String>,
     types: Vec<MediaKind>,
 ) -> Result<Vec<PluginDescriptor>, String> {
+    let _operation = state.operation_lock.lock().await;
     let client = http_client()?;
     resolve_repo_cached(&client, &state.cache_path(), &repo_url, &languages, &types, false).await
 }
@@ -443,6 +452,7 @@ pub async fn repo_install_plugin(
     state: State<'_, RepoManagerState>,
     mut plugin: PluginDescriptor,
 ) -> Result<PluginDescriptor, String> {
+    let _operation = state.operation_lock.lock().await;
     let client = http_client()?;
     let mp = state.manifest_path();
     let known = read_manifest(&mp);
@@ -503,6 +513,7 @@ pub async fn repo_install_all(
     types: Vec<MediaKind>,
     force: Option<bool>,
 ) -> Result<Vec<PluginDescriptor>, String> {
+    let _operation = state.operation_lock.lock().await;
     let client = http_client()?;
     let cache_path = state.cache_path();
     let plugins = resolve_repo_cached(
@@ -628,6 +639,7 @@ pub async fn repo_install_all(
 pub async fn repo_installed_plugins(
     state: State<'_, RepoManagerState>,
 ) -> Result<Vec<PluginDescriptor>, String> {
+    let _operation = state.operation_lock.lock().await;
     let mp = state.manifest_path();
     let mut map = read_manifest(&mp);
     let before = map.len();
@@ -652,6 +664,7 @@ pub async fn repo_remove_plugin(
     state: State<'_, RepoManagerState>,
     name: String,
 ) -> Result<bool, String> {
+    let _operation = state.operation_lock.lock().await;
     let mp = state.manifest_path();
     let mut map = read_manifest(&mp);
     let Some(plugin) = map.remove(&name) else { return Ok(false) };
@@ -673,6 +686,7 @@ pub async fn repo_remove_repo(
     state: State<'_, RepoManagerState>,
     repo_url: String,
 ) -> Result<usize, String> {
+    let _operation = state.operation_lock.lock().await;
     let mp = state.manifest_path();
     let mut map = read_manifest(&mp);
     let doomed: Vec<String> = map
