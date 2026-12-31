@@ -12,7 +12,7 @@
 
 import crypto from 'node:crypto';
 
-export const PWA_URL = 'https://netfly-pwa-temp-production.up.railway.app';
+export const PWA_URL = 'https://netfly.netflyapp.workers.dev';
 
 const USERNAME_PREFIX = 'ci_e2e_';
 
@@ -20,7 +20,7 @@ function rnd(n) {
   return Array.from(crypto.randomBytes(n)).map((b) => (b % 36).toString(36)).join('').padEnd(n, '0').slice(0, n);
 }
 
-/** Extrait { supabaseUrl, anonKey } du bundle servi par Railway. */
+/** Extrait { supabaseUrl, anonKey } du bundle servi par Cloudflare Workers. */
 export async function extractSupabaseConfig() {
   const html = await (await fetch(PWA_URL, { redirect: 'follow' })).text();
   const scripts = [...html.matchAll(/src="([^"]+\.js)"/g)].map((m) => m[1]);
