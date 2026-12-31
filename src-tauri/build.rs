@@ -8,7 +8,7 @@
 //!   1. les déclarer ici (AppManifest::commands) -> tauri-build génère les
 //!      permissions `allow-<commande>` (nom du littéral, snake_case),
 //!   2. les accorder dans src-tauri/capabilities/default.json, la capability
-//!      qui couvre la fenêtre main ET l'origine https://...up.railway.app
+//!      qui couvre la fenêtre main ET l'origine https://netfly.netflyapp.workers.dev
 //!      (champ `remote.urls`).
 //! C'est ce double mécanisme qui débloque le bouton « Synchroniser » et le
 //! chargement des plugins .cs3 dans l'EXE et l'APK.
@@ -75,6 +75,9 @@ fn main() {
                 "jvm_extract_url",
                 // torrent + lecture
                 "torrent_add",
+                "torrent_prepare",
+                "torrent_play_heartbeat",
+                "torrent_play_stop",
                 "torrent_stream_url",
                 "torrent_files",
                 "torrent_update_files",
