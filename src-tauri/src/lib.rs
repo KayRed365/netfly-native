@@ -249,6 +249,7 @@ pub fn run() {
             jvm_bridge::jvm_load_links,
             jvm_bridge::jvm_extract_url,
             torrent::torrent_add,
+            torrent::torrent_preview,
             torrent::torrent_prepare,
             torrent::torrent_play_heartbeat,
             torrent::torrent_play_stop,
