@@ -208,7 +208,7 @@ jobs:
             | grep -E '\.(msi|exe|sig)$' | grep -v "_${V}_" | grep -v '^Netfly-latest' | while read -r name; do
                 echo "deleting stale asset: $name"
                 gh release delete-asset native-latest "$name" --yes || true
-              done
+              done || true
           cp out/*.msi "out/Netfly-latest-x64.msi" 2>/dev/null || true
           cp out/*-setup.exe "out/Netfly-latest-x64-setup.exe" 2>/dev/null || true
           gh release upload native-latest out/Netfly-latest-x64.msi out/Netfly-latest-x64-setup.exe --clobber || true
