@@ -236,11 +236,15 @@ fn write_cache(path: &Path, repo_url: &str, plugins: &[PluginDescriptor]) {
 }
 
 fn plugin_matches(plugin: &PluginDescriptor, languages: &[String], types: &[MediaKind]) -> bool {
-    let lang_ok = plugin
-        .language
-        .as_ref()
-        .map(|l| languages.iter().any(|want| want.eq_ignore_ascii_case(l)))
-        .unwrap_or(true);
+    // An empty language list means "all languages". The PWA uses this
+    // for global discovery; preference-based ranking happens after discovery,
+    // not by silently discarding every non-FR/EN plugin at install time.
+    let lang_ok = languages.is_empty()
+        || plugin
+            .language
+            .as_ref()
+            .map(|l| languages.iter().any(|want| want.eq_ignore_ascii_case(l)))
+            .unwrap_or(true);
     let type_ok = plugin.types.is_empty() || plugin.types.iter().any(|t| types.contains(t));
     lang_ok && type_ok
 }
@@ -713,7 +717,40 @@ pub async fn repo_remove_repo(
 /* ------------------------------------------------------------------ */
 #[cfg(test)]
 mod collision_tests {
-    use super::{decide_install, InstallDecision, PluginDescriptor};
+    use super::{decide_install, plugin_matches, InstallDecision, MediaKind, PluginDescriptor};
+
+    #[test]
+    fn empty_language_filter_keeps_plugins_from_every_country() {
+        let mut plugin = PluginDescriptor {
+            name: "GlobalProvider".to_string(),
+            version: Some("1".to_string()),
+            language: Some("id".to_string()),
+            types: vec![MediaKind::TvSeries],
+            url: "https://example.com/provider.cs3".to_string(),
+            repository: "list".to_string(),
+            installed_path: None,
+            repo_url: None,
+        };
+        assert!(plugin_matches(&plugin, &[], &[MediaKind::TvSeries]));
+        plugin.language = Some("uk".to_string());
+        assert!(plugin_matches(&plugin, &[], &[MediaKind::TvSeries]));
+    }
+
+    #[test]
+    fn explicit_language_filter_still_limits_results() {
+        let plugin = PluginDescriptor {
+            name: "FrenchProvider".to_string(),
+            version: Some("1".to_string()),
+            language: Some("fr".to_string()),
+            types: vec![MediaKind::TvSeries],
+            url: "https://example.com/provider.cs3".to_string(),
+            repository: "list".to_string(),
+            installed_path: None,
+            repo_url: None,
+        };
+        assert!(plugin_matches(&plugin, &["fr".to_string()], &[MediaKind::TvSeries]));
+        assert!(!plugin_matches(&plugin, &["en".to_string()], &[MediaKind::TvSeries]));
+    }
 
     fn installed(name: &str, url: &str, repo: &str) -> PluginDescriptor {
         PluginDescriptor {
