@@ -163,7 +163,19 @@ const run = async () => {
     console.log('[e2e-windows] profil choisi, navbar visible');
 
     // 5. Page Extensions + synchronisation.
-    await browser.url(`${PWA_URL}/extensions?native=1&ci=${Date.now()}`);
+    // Navigation SPA only: browser.url() reloads the WebView and resets the
+    // in-memory active profile, so ProfileGate covers /extensions and the
+    // native sync control never mounts. Keep the authenticated/profile context.
+    await browser.execute(() => {
+      const next = new URL('/extensions', window.location.origin);
+      next.searchParams.set('native', '1');
+      next.searchParams.set('ci', String(Date.now()));
+      window.history.pushState({}, '', next.pathname + next.search);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    });
+    await browser.waitUntil(async () => browser.execute(() =>
+      location.pathname === '/extensions' && !!document.querySelector('#root')
+    ), { timeout: 30_000, timeoutMsg: 'navigation SPA vers /extensions non appliquée' });
     const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
     await syncBtn.waitForEnabled({ timeout: 60_000 });
 
