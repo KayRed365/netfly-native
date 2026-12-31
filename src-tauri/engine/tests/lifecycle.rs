@@ -748,9 +748,27 @@ async fn permanent_download_pause_resume_sont_operationnels() {
         .await
         .expect("add permanent download");
     assert!(engine.pause(&dir, &download.id).await.expect("pause download"));
-    let paused = engine.status(&download.id).await.expect("status after pause");
-    assert!(paused.paused, "le statut doit confirmer la pause");
+    // librqbit applique la pause sur sa boucle de session ; les stats du
+    // handle sont publiées de façon asynchrone. Attendre la propagation bornée
+    // évite de confondre un état statistique momentanément stale avec un échec.
+    let engine_for_pause = engine.clone();
+    let id_for_pause = download.id.clone();
+    let pause_visible = wait_for(std::time::Duration::from_secs(3), move || {
+        let engine = engine_for_pause.clone();
+        let id = id_for_pause.clone();
+        async move { engine.status(&id).await.map(|s| s.paused).unwrap_or(false) }
+    })
+    .await;
+    assert!(pause_visible, "le statut doit confirmer la pause sous 3 s");
+
     assert!(engine.resume(&dir, &download.id).await.expect("resume download"));
-    let resumed = engine.status(&download.id).await.expect("status after resume");
-    assert!(!resumed.paused, "le statut doit confirmer la reprise");
+    let engine_for_resume = engine.clone();
+    let id_for_resume = download.id.clone();
+    let resume_visible = wait_for(std::time::Duration::from_secs(3), move || {
+        let engine = engine_for_resume.clone();
+        let id = id_for_resume.clone();
+        async move { engine.status(&id).await.map(|s| !s.paused).unwrap_or(false) }
+    })
+    .await;
+    assert!(resume_visible, "le statut doit confirmer la reprise sous 3 s");
 }
