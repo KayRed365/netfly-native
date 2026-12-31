@@ -225,7 +225,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
-          NETFLY_PWA_URL: https://deploy-preview-93--netflystreaming517.netlify.app
+          NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
         with:
           api-level: 34
           arch: x86_64
