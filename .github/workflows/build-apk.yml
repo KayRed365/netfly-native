@@ -295,7 +295,7 @@ jobs:
           gh release view native-latest >/dev/null 2>&1 || gh release create native-latest --title "Netfly native (latest)" --notes "Builds automatiques de main." --latest
           gh release upload native-latest out/* --clobber
           V="$(node -p "require('./package.json').version")"
-          gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do gh release delete-asset native-latest "$name" --yes || true; done
+          gh release view native-latest --json assets -q '.assets[].name' | grep -E '\.(apk|idsig)$' | grep -v "_${V}_" | grep -v 'latest' | while read -r name; do gh release delete-asset native-latest "$name" --yes || true; done || true
       - name: Upload to Cloudflare R2 (primary)
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true
