@@ -60,9 +60,12 @@ pub async fn torrent_preview(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     source: String,
+    title: Option<String>,
+    season: Option<u32>,
+    episode: Option<u32>,
 ) -> Result<eng::TorrentPreview, String> {
     let engine = ensure(&app, &state).await?;
-    engine.preview_files(&source).await
+    engine.preview_files(&source, title.as_deref(), season, episode).await
 }
 
 #[tauri::command]
