@@ -159,6 +159,8 @@ pub struct TorrentFileInfo {
 pub struct TorrentPreview {
     pub name: Option<String>,
     pub files: Vec<TorrentFileInfo>,
+    /// Auto-sélection uniquement si le titre + S/E donnent un résultat unique.
+    pub recommended_index: Option<usize>,
 }
 
 /// Candidat de sélection d'épisode (L1.2 : réponse structurée).
@@ -1010,7 +1012,13 @@ impl Engine {
     /// Inspecte un torrent sans démarrer un téléchargement permanent.
     /// Un handle temporaire est ajouté en pause, ses métadonnées sont lues,
     /// puis il est supprimé s'il a été créé par cet appel.
-    pub async fn preview_files(&self, source: &str) -> Result<TorrentPreview, String> {
+    pub async fn preview_files(
+        &self,
+        source: &str,
+        title: Option<&str>,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> Result<TorrentPreview, String> {
         let add = Self::make_add(source)?;
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(PLAY_METADATA_TIMEOUT_SECS),
@@ -1043,7 +1051,18 @@ impl Engine {
             }
         }
         let files = files_result?;
-        Ok(TorrentPreview { name, files })
+        let recommended_index = title.and_then(|requested_title| {
+            let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+            match matching::pick_episode_file(
+                &names,
+                &matching::EpisodeRef { title: requested_title, season, episode },
+                name.as_deref(),
+            ) {
+                matching::Pick::Single(index) => Some(index),
+                matching::Pick::Ambiguous(_) | matching::Pick::NotFound => None,
+            }
+        });
+        Ok(TorrentPreview { name, files, recommended_index })
     }
 
     /* ---------------- Commandes de gestion DOWNLOAD ---------------- */
