@@ -321,6 +321,15 @@ async fn l14_ambiguous_et_notfound_nettoient_la_tentative() {
 /* ------------------------------------------------------------------ */
 
 #[tokio::test(flavor = "multi_thread")]
+async fn session_enables_dht_for_magnet_peer_discovery() {
+    let (engine, _dir) = start_engine("dht-peer-discovery").await;
+    assert!(
+        engine.session.get_dht().is_some(),
+        "DHT must be enabled so magnets can discover peers when trackers fail"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn l17_retry_prepare_ne_cree_pas_de_doublon() {
     let (engine, dir) = start_engine("l17a").await;
     let src = build_single_torrent(&dir);

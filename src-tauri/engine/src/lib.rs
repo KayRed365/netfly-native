@@ -347,15 +347,17 @@ impl Engine {
         let download_dir = download_dir.to_path_buf();
         let play_dir = play_dir.to_path_buf();
 
-        // P1-5 (Phase 5.3) — listener BT/uTP sur 127.0.0.1 uniquement (jamais
-        // de popup pare-feu Windows), DHT et LSD désactivés, trackers publics
-        // statiques. Comportement HISTORIQUE conservé à l'identique.
+        // Le serveur HTTP Range reste lié à 127.0.0.1 uniquement. Le DHT
+        // public est nécessaire à la découverte de pairs pour les magnets
+        // lorsque les trackers embarqués ne répondent pas ; le désactiver
+        // transforme ces magnets en timeouts de métadonnées même si le swarm
+        // existe. Le LSD reste désactivé (pas de découverte locale).
         let mut opts = SessionOptions::default();
         opts.listen = Some(librqbit::ListenerOptions {
             listen_addr: std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
             ..Default::default()
         });
-        opts.dht = None;
+        opts.dht = Some(librqbit::DhtSessionConfig::default());
         opts.disable_local_service_discovery = true;
         opts.trackers = [
             "udp://tracker.opentrackr.org:1337/announce",
