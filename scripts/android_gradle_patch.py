@@ -60,6 +60,9 @@ PLUGINS_DIR = os.path.join(REPO_ROOT, 'src-tauri', 'plugins')
 # == kotlin-stdlib résolu par le POM library-android (metadata 2.4.0) ==
 KVER = '2.4.0'
 COMPILE_SDK = '37'
+# API 28 compatibility: DynamicAnimation 1.1.0 references the API-33-only
+# ValueAnimator.DurationScaleChangeListener; pin the final app graph to 1.0.0.
+DYNAMICANIMATION_VER = '1.0.0'
 # AGP 9.6.0-alpha05 embarque kotlin-gradle-plugin 2.4.20 (>= 2.4 requis par
 # library-android). AGP 9.5.x embarque 2.2.10 et c'est CETTE instance qui
 # compile les sources Kotlin (builtInKotlin=false déprécié/ignoré) — d'où les
@@ -197,6 +200,12 @@ gradle.projectsLoaded {
                 force 'org.jetbrains.kotlin:kotlin-gradle-plugin-api:@@KVER@@'
             }
         }
+        // Force the generated :app runtime graph too; declaring 1.0.0 only
+        // in the plugin library would still allow a newer transitive version.
+        proj.configurations.configureEach { configuration ->
+            configuration.resolutionStrategy.force
+                'androidx.dynamicanimation:dynamicanimation:@@DYNAMICANIMATION_VER@@'
+        }
     }
     // Preuve de la version réellement résolue : listener afterResolve (pas de
     // pré-résolution eager — résoudre le classpath AVANT l'évaluation du
@@ -213,7 +222,7 @@ gradle.projectsLoaded {
         }
     }
 }
-""".replace('@@KVER@@', KVER)
+""".replace('@@KVER@@', KVER).replace('@@DYNAMICANIMATION_VER@@', DYNAMICANIMATION_VER)
     with open(init, 'w', encoding='utf-8') as fh:
         fh.write(groovy)
     print('init script écrit :', init)
