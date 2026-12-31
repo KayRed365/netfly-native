@@ -720,3 +720,37 @@ async fn l12_selection_manuelle_active_le_fichier_choisi() {
     assert_eq!(sess.file_index, 0);
     assert!(engine.play_stop(&play_id).await.expect("stop"));
 }
+
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_ne_demarre_pas_de_download_permanent() {
+    let (engine, dir) = start_engine("preview-safe").await;
+    let src = build_single_torrent(&dir);
+    let preview = engine
+        .preview_files(src.to_str().unwrap(), Some("Solo Show"), Some(1), Some(1))
+        .await
+        .expect("preview metadata");
+    assert_eq!(preview.recommended_index, Some(0));
+    assert_eq!(preview.files.len(), 1);
+    assert!(engine.handles.lock().await.is_empty(), "preview ne doit pas enregistrer un handle permanent");
+    assert!(
+        engine.list_downloads(&dir).is_empty(),
+        "preview ne doit pas créer une entrée Téléchargements"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn permanent_download_pause_resume_sont_operationnels() {
+    let (engine, dir) = start_engine("download-pause-resume").await;
+    let src = build_single_torrent(&dir);
+    let download = engine
+        .add_download(&dir, src.to_str().unwrap(), Some(vec![0]))
+        .await
+        .expect("add permanent download");
+    assert!(engine.pause(&dir, &download.id).await.expect("pause download"));
+    let paused = engine.status(&download.id).await.expect("status after pause");
+    assert!(paused.paused, "le statut doit confirmer la pause");
+    assert!(engine.resume(&dir, &download.id).await.expect("resume download"));
+    let resumed = engine.status(&download.id).await.expect("status after resume");
+    assert!(!resumed.paused, "le statut doit confirmer la reprise");
+}
