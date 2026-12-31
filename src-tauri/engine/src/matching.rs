@@ -1034,3 +1034,80 @@ mod tests {
         assert_eq!(normalize("Épisode.Été"), "episode ete");
     }
 }
+
+
+#[cfg(test)]
+mod netfly_acceptance_tests {
+    use super::{pick_episode_file, EpisodeRef, Pick};
+
+    #[test]
+    fn harry_potter_series_s01e01_ne_match_pas_le_film() {
+        let files = [
+            "Harry.Potter.S01E01.1080p.WEB.mkv",
+            "Harry.Potter.and.the.Philosophers.Stone.2001.1080p.BluRay.mkv",
+        ];
+        assert_eq!(
+            pick_episode_file(
+                &files,
+                &EpisodeRef { title: "Harry Potter", season: Some(1), episode: Some(1) },
+                None,
+            ),
+            Pick::Single(0),
+        );
+    }
+
+    #[test]
+    fn vikings_s01e01_ne_peut_pas_selectionner_s05e01() {
+        let files = ["Vikings.S01E01.mkv", "Vikings.S05E01.mkv"];
+        assert_eq!(
+            pick_episode_file(
+                &files,
+                &EpisodeRef { title: "Vikings", season: Some(1), episode: Some(1) },
+                None,
+            ),
+            Pick::Single(0),
+        );
+        assert_eq!(
+            pick_episode_file(
+                &files,
+                &EpisodeRef { title: "Vikings", season: Some(5), episode: Some(1) },
+                None,
+            ),
+            Pick::Single(1),
+        );
+    }
+
+    #[test]
+    fn pack_de_saison_ne_selectionne_quun_seul_episode() {
+        let files = [
+            "Vikings.S01E01.mkv",
+            "Vikings.S01E02.mkv",
+            "Vikings.S01E03.mkv",
+            "Vikings.S05E01.mkv",
+        ];
+        assert_eq!(
+            pick_episode_file(
+                &files,
+                &EpisodeRef { title: "Vikings", season: Some(1), episode: Some(1) },
+                None,
+            ),
+            Pick::Single(0),
+        );
+    }
+
+    #[test]
+    fn deux_releases_du_meme_episode_exigent_un_choix() {
+        let files = [
+            "Vikings.S01E01.720p.WEB.mkv",
+            "Vikings.S01E01.1080p.BluRay.mkv",
+        ];
+        assert_eq!(
+            pick_episode_file(
+                &files,
+                &EpisodeRef { title: "Vikings", season: Some(1), episode: Some(1) },
+                None,
+            ),
+            Pick::Ambiguous(vec![0, 1]),
+        );
+    }
+}
