@@ -154,6 +154,13 @@ pub struct TorrentFileInfo {
     pub size_bytes: u64,
 }
 
+/// Read-only metadata preview. A newly-created paused handle is deleted before returning.
+#[derive(Debug, Clone, Serialize)]
+pub struct TorrentPreview {
+    pub name: Option<String>,
+    pub files: Vec<TorrentFileInfo>,
+}
+
 /// Candidat de sélection d'épisode (L1.2 : réponse structurée).
 #[derive(Debug, Clone, Serialize)]
 pub struct Candidate {
@@ -998,6 +1005,45 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Inspecte un torrent sans démarrer un téléchargement permanent.
+    /// Un handle temporaire est ajouté en pause, ses métadonnées sont lues,
+    /// puis il est supprimé s'il a été créé par cet appel.
+    pub async fn preview_files(&self, source: &str) -> Result<TorrentPreview, String> {
+        let add = Self::make_add(source)?;
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(PLAY_METADATA_TIMEOUT_SECS),
+            self.session.add_torrent(
+                add,
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            ),
+        )
+        .await
+        .map_err(|_| "TORRENT_PREVIEW_TIMEOUT: métadonnées indisponibles après 60 s".to_string())?
+        .map_err(|e| format!("TORRENT_PREVIEW_ADD_FAILED: {e:#}"))?;
+
+        let (id, handle, created) = match response {
+            AddTorrentResponse::Added(id, handle) => (id, handle, true),
+            AddTorrentResponse::AlreadyManaged(id, handle) => (id, handle, false),
+            AddTorrentResponse::ListOnly(_) => {
+                return Err("TORRENT_PREVIEW_LIST_ONLY: métadonnées sans handle".into());
+            }
+        };
+
+        let name = handle.name();
+        let files_result = Self::wait_files(&handle).await;
+        if created {
+            if let Err(e) = self.session.delete(TorrentIdOrHash::Id(id), true).await {
+                log::warn!("torrent preview cleanup {id} failed: {e:#}");
+            }
+        }
+        let files = files_result?;
+        Ok(TorrentPreview { name, files })
     }
 
     /* ---------------- Commandes de gestion DOWNLOAD ---------------- */
