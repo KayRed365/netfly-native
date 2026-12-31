@@ -335,6 +335,9 @@ pub struct Engine {
     pub handles: Handles,
     owners: Arc<AsyncMutex<HashMap<String, Owner>>>,
     plays: Arc<AsyncMutex<HashMap<String, PlaySession>>>,
+    /// Per-info-hash gate: a WebView reload can reissue torrent_prepare while
+    /// the previous native command is still resolving magnet metadata.
+    prepare_locks: Arc<AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
 }
 
 impl Engine {
@@ -388,6 +391,7 @@ impl Engine {
             handles: handles.clone(),
             owners: Arc::new(AsyncMutex::new(HashMap::new())),
             plays: Arc::new(AsyncMutex::new(HashMap::new())),
+            prepare_locks: Arc::new(AsyncMutex::new(HashMap::new())),
         });
 
         // Reaper de sessions PLAY (L1.7) : tourne toutes les 30 s ; il ne
@@ -546,6 +550,23 @@ impl Engine {
         file_index: Option<usize>,
         initial_peers: Option<Vec<std::net::SocketAddr>>,
     ) -> Result<PrepareOutcome, String> {
+        // Deduplicate concurrent requests from a reloaded WebView by BTIH,
+        // not by the complete magnet URI (tracker order may differ).
+        let prepare_key = magnets_info_hash(source)
+            .map(|hash| format!("btih:{hash:?}"))
+            .unwrap_or_else(|| format!("source:{}", source.trim()));
+        let prepare_lock = {
+            let mut locks = self.prepare_locks.lock().await;
+            // Keep locks with active holders/waiters; discard idle entries so
+            // the map does not grow with every torrent ever opened.
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            locks
+                .entry(prepare_key)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        let _prepare_guard = prepare_lock.lock().await;
+
         let add = Self::make_add(source)?;
         let play_id = gen_play_id();
 
