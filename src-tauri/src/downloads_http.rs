@@ -28,6 +28,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
+use netfly_torrent_engine as eng;
 use tauri::{AppHandle, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex as AsyncMutex;
@@ -41,6 +42,7 @@ const MIN_PLAUSIBLE_VIDEO_BYTES: u64 = 100_000;
 const IDLE_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HttpDownloadStatus {
     pub name: String,
     /// Octets déjà écrits sur le disque.
@@ -401,6 +403,65 @@ async fn run_download(
         }
     }
     verified
+}
+
+/// Liste unifiée des téléchargements HTTP directs et HLS en cours ou terminés.
+/// Les fichiers sont visibles dès le démarrage de la tâche, même avant le premier segment.
+pub async fn list_http_downloads() -> Vec<eng::DownloadEntry> {
+    let statuses = {
+        let reg = registry();
+        reg.lock().await.clone()
+    };
+    let resumes = {
+        let map = resume_map();
+        map.lock().await.clone()
+    };
+    let mut out = Vec::new();
+    for (name, status) in statuses {
+        let Some(info) = resumes.get(&name) else { continue };
+        let added_ms = std::fs::metadata(&info.path)
+            .ok()
+            .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64);
+        let state = if status.error.is_some() { "failed" }
+            else if status.paused { "paused" }
+            else if status.done { "completed" }
+            else { "downloading" };
+        out.push(eng::DownloadEntry {
+            name: name.clone(),
+            size_bytes: status.downloaded_bytes,
+            path: info.path.to_string_lossy().to_string(),
+            added_ms,
+            is_torrent: Some(false),
+            status: Some(state.to_string()),
+            magnet: None,
+        });
+    }
+    out
+}
+
+/// Supprime un téléchargement HTTP/HLS de son registre et de son fichier privé.
+pub async fn delete_http_download(name: &str) -> Result<bool, String> {
+    let info = {
+        let map = resume_map();
+        map.lock().await.remove(name)
+    };
+    let Some(info) = info else { return Ok(false) };
+    {
+        let reg = registry();
+        reg.lock().await.remove(name);
+    }
+    {
+        let ctl = controls();
+        ctl.lock().await.remove(name);
+    }
+    match tokio::fs::remove_file(&info.path).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("suppression du téléchargement impossible: {e}")),
+    }
 }
 
 /// Progression d'un téléchargement HTTP (0 = inconnu / terminé depuis longtemps).
