@@ -7,7 +7,7 @@ name: resolver-jar
 # ce workflow ne redéclenche rien (pas de boucle).
 on:
   push:
-    branches: [main]
+    branches: [main, fix/p0-stability-2026-12-30]
     paths:
       - "resolver-jvm/src/**"
       - "resolver-jvm/libs/**"
