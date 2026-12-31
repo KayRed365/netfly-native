@@ -145,7 +145,23 @@ impl JvmBridge {
         // plus de dépendance au manifeste du fat-jar. Un seul chemin de jar,
         // aucun séparateur `;`/`:` à gérer (classpath mono-entrée).
         log::info!("[jvm] démarrage du pont : {} -cp {} {}", java.display(), self.bridge_jar.display(), BRIDGE_MAIN_CLASS);
-        cmd.arg("-cp").arg(&self.bridge_jar).arg(BRIDGE_MAIN_CLASS).current_dir(&self.data_dir)
+        // Profil mémoire prudent pour les PC modestes (notamment 4 Go RAM).
+        // Une surcharge explicite reste possible via NETFLY_JVM_MAX_HEAP_MB
+        // (192..1024 Mo) sans reconstruire l'application.
+        let heap_mb = std::env::var("NETFLY_JVM_MAX_HEAP_MB")
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|value| (192..=1024).contains(value))
+            .unwrap_or(256);
+        cmd.arg("-Xms32m")
+            .arg(format!("-Xmx{heap_mb}m"))
+            .arg("-XX:MaxMetaspaceSize=96m")
+            .arg("-XX:MaxDirectMemorySize=32m")
+            .arg("-XX:ReservedCodeCacheSize=32m")
+            .arg("-Xss512k")
+            .arg("-XX:+UseSerialGC")
+            .arg("-XX:ActiveProcessorCount=2")
+            .arg("-cp").arg(&self.bridge_jar).arg(BRIDGE_MAIN_CLASS).current_dir(&self.data_dir)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true);
         #[cfg(windows)]
         { cmd.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW (P0-5)
