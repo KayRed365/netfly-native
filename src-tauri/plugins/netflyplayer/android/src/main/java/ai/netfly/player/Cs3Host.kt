@@ -24,6 +24,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -74,6 +76,11 @@ object Cs3Host {
     private const val TAG = "Cs3Host"
     private const val LOAD_LINKS_TIMEOUT_MS = 60_000L
     private const val EXTRACT_TIMEOUT_MS = 45_000L
+    // Bound plugin searches on low-memory Android devices (e.g. API 28 phones).
+    // Plugin sessions still load under loadLock; this also bounds concurrent
+    // provider/network work after loading and avoids one coroutine per plugin
+    // executing expensive search code at the same time.
+    private const val MAX_PARALLEL_PLUGIN_SEARCHES = 4
 
     class Session(val loader: DexClassLoader, val entryClass: String, val instance: Any)
 
@@ -754,13 +761,18 @@ object Cs3Host {
         val timeoutMs = timeoutMsIn.coerceIn(500L, 30_000L)
         val arr = JSONArray(pluginsJson)
         val perPlugin = (0 until arr.length()).map { arr.getJSONObject(it) }
+        val searchSemaphore = Semaphore(MAX_PARALLEL_PLUGIN_SEARCHES)
         val results = perPlugin.map { p ->
             async(Dispatchers.IO) {
-                withTimeoutOrNull(timeoutMs) { searchOne(context, p, query, timeoutMs) }
-                    ?: linkedMapOf<String, Any?>(
-                        "ok" to false, "stage" to "timeout", "plugin" to p.optString("name"),
-                        "query" to query, "timeoutMs" to timeoutMs, "results" to emptyList<Any>(),
-                    )
+                // Start the per-plugin timeout only after a slot is acquired:
+                // waiting in the queue must not be reported as a plugin timeout.
+                searchSemaphore.withPermit {
+                    withTimeoutOrNull(timeoutMs) { searchOne(context, p, query, timeoutMs) }
+                        ?: linkedMapOf<String, Any?>(
+                            "ok" to false, "stage" to "timeout", "plugin" to p.optString("name"),
+                            "query" to query, "timeoutMs" to timeoutMs, "results" to emptyList<Any>(),
+                        )
+                }
             }
         }.awaitAll()
         val all = ArrayList<LinkedHashMap<String, Any?>>()
