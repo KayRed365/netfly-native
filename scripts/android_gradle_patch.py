@@ -203,8 +203,9 @@ gradle.projectsLoaded {
         // Force the generated :app runtime graph too; declaring 1.0.0 only
         // in the plugin library would still allow a newer transitive version.
         proj.configurations.configureEach { configuration ->
-            configuration.resolutionStrategy.force
+            configuration.resolutionStrategy.force(
                 'androidx.dynamicanimation:dynamicanimation:@@DYNAMICANIMATION_VER@@'
+            )
         }
     }
     // Preuve de la version réellement résolue : listener afterResolve (pas de
