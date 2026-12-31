@@ -210,10 +210,18 @@ struct CacheEntry {
     plugins: Vec<PluginDescriptor>,
 }
 
-fn read_cache(path: &Path, repo_url: &str) -> Option<Vec<PluginDescriptor>> {
+fn repo_cache_key(repo_url: &str, languages: &[String], types: &[MediaKind]) -> String {
+    let mut langs: Vec<String> = languages.iter().map(|l| l.to_ascii_lowercase()).collect();
+    langs.sort();
+    let mut media_types: Vec<String> = types.iter().map(|t| format!("{t:?}")).collect();
+    media_types.sort();
+    format!("{repo_url}|languages={}|types={}", langs.join(","), media_types.join(","))
+}
+
+fn read_cache(path: &Path, cache_key: &str) -> Option<Vec<PluginDescriptor>> {
     let raw = std::fs::read_to_string(path).ok()?;
     let all: HashMap<String, CacheEntry> = serde_json::from_str(&raw).ok()?;
-    let hit = all.get(repo_url)?;
+    let hit = all.get(cache_key)?;
     if now_secs().saturating_sub(hit.at) < CACHE_TTL_SECS {
         Some(hit.plugins.clone())
     } else {
@@ -221,13 +229,13 @@ fn read_cache(path: &Path, repo_url: &str) -> Option<Vec<PluginDescriptor>> {
     }
 }
 
-fn write_cache(path: &Path, repo_url: &str, plugins: &[PluginDescriptor]) {
+fn write_cache(path: &Path, cache_key: &str, plugins: &[PluginDescriptor]) {
     let mut all: HashMap<String, CacheEntry> = std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
     all.insert(
-        repo_url.to_string(),
+        cache_key.to_string(),
         CacheEntry { at: now_secs(), plugins: plugins.to_vec() },
     );
     if let Ok(json) = serde_json::to_string(&all) {
@@ -397,8 +405,12 @@ async fn resolve_repo_cached(
     types: &[MediaKind],
     force: bool,
 ) -> Result<Vec<PluginDescriptor>, String> {
+    // The resolved list is filter-dependent; cache keys must include both
+    // filters or an old FR-only cache can hide other languages/categories
+    // after the caller switches to the all-plugins mode.
+    let cache_key = repo_cache_key(repo_url, languages, types);
     if !force {
-        if let Some(hit) = read_cache(cache_path, repo_url) {
+        if let Some(hit) = read_cache(cache_path, &cache_key) {
             log::debug!("cache dépôt atteint pour {repo_url} ({} plugins)", hit.len());
             return Ok(hit);
         }
@@ -410,7 +422,7 @@ async fn resolve_repo_cached(
         log::warn!("résultat vide pour {repo_url} : non mis en cache");
         return Ok(fresh);
     }
-    write_cache(cache_path, repo_url, &fresh);
+    write_cache(cache_path, &cache_key, &fresh);
     Ok(fresh)
 }
 
@@ -719,7 +731,7 @@ pub async fn repo_remove_repo(
 /* ------------------------------------------------------------------ */
 #[cfg(test)]
 mod plugin_filter_tests {
-    use super::{plugin_matches, MediaKind, PluginDescriptor};
+    use super::{plugin_matches, repo_cache_key, MediaKind, PluginDescriptor};
 
     fn plugin(language: Option<&str>, types: Vec<MediaKind>) -> PluginDescriptor {
         PluginDescriptor {
@@ -732,6 +744,14 @@ mod plugin_filter_tests {
             installed_path: None,
             repo_url: None,
         }
+    }
+
+    #[test]
+    fn cache_key_changes_when_repository_filters_change() {
+        let url = "https://example.com/repo.json";
+        let fr_movie = repo_cache_key(url, &["fr".to_string()], &[MediaKind::Movie]);
+        let all = repo_cache_key(url, &[], &[]);
+        assert_ne!(fr_movie, all, "a filtered cache must never satisfy an all-plugins request");
     }
 
     #[test]
