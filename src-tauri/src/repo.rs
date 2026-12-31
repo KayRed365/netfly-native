@@ -236,12 +236,18 @@ fn write_cache(path: &Path, repo_url: &str, plugins: &[PluginDescriptor]) {
 }
 
 fn plugin_matches(plugin: &PluginDescriptor, languages: &[String], types: &[MediaKind]) -> bool {
-    let lang_ok = plugin
-        .language
-        .as_ref()
-        .map(|l| languages.iter().any(|want| want.eq_ignore_ascii_case(l)))
-        .unwrap_or(true);
-    let type_ok = plugin.types.is_empty() || plugin.types.iter().any(|t| types.contains(t));
+    // An empty filter means "all", not "none". NETFLY deliberately passes
+    // empty lists so the runtime can load every language and media category;
+    // ranking/filtering happens later at search time.
+    let lang_ok = languages.is_empty()
+        || plugin
+            .language
+            .as_ref()
+            .map(|l| languages.iter().any(|want| want.eq_ignore_ascii_case(l)))
+            .unwrap_or(true);
+    let type_ok = types.is_empty()
+        || plugin.types.is_empty()
+        || plugin.types.iter().any(|t| types.contains(t));
     lang_ok && type_ok
 }
 
@@ -711,6 +717,48 @@ pub async fn repo_remove_repo(
 /* ------------------------------------------------------------------ */
 /* Tests phase 5.13 (OBJECTIF 4) : politique de collision              */
 /* ------------------------------------------------------------------ */
+#[cfg(test)]
+mod plugin_filter_tests {
+    use super::{plugin_matches, MediaKind, PluginDescriptor};
+
+    fn plugin(language: Option<&str>, types: Vec<MediaKind>) -> PluginDescriptor {
+        PluginDescriptor {
+            name: "test".to_string(),
+            version: None,
+            language: language.map(str::to_string),
+            types,
+            url: "https://example.com/test.cs3".to_string(),
+            repository: "https://example.com/repo.json".to_string(),
+            installed_path: None,
+            repo_url: None,
+        }
+    }
+
+    #[test]
+    fn empty_language_and_type_filters_mean_all() {
+        let fr_movie = plugin(Some("fr"), vec![MediaKind::Movie]);
+        let id_live = plugin(Some("id"), vec![MediaKind::Other]);
+        let no_metadata = plugin(None, vec![]);
+        assert!(plugin_matches(&fr_movie, &[], &[]));
+        assert!(plugin_matches(&id_live, &[], &[]));
+        assert!(plugin_matches(&no_metadata, &[], &[]));
+    }
+
+    #[test]
+    fn explicit_filters_still_restrict_plugins() {
+        let fr_movie = plugin(Some("fr"), vec![MediaKind::Movie]);
+        let id_live = plugin(Some("id"), vec![MediaKind::Other]);
+        assert!(plugin_matches(&fr_movie, &["fr".to_string()], &[MediaKind::Movie]));
+        assert!(!plugin_matches(&id_live, &["fr".to_string()], &[MediaKind::Movie]));
+    }
+
+    #[test]
+    fn empty_language_filter_does_not_hide_live_or_other_media_types() {
+        let id_live = plugin(Some("id"), vec![MediaKind::Other]);
+        assert!(plugin_matches(&id_live, &[], &[]));
+    }
+}
+
 #[cfg(test)]
 mod collision_tests {
     use super::{decide_install, InstallDecision, PluginDescriptor};
