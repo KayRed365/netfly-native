@@ -810,21 +810,23 @@ object Cs3Host {
         className: String?,
         provider: String?,
         data: String,
+        timeoutMsIn: Long = LOAD_LINKS_TIMEOUT_MS,
     ): Map<String, Any?> {
+        val timeoutMs = timeoutMsIn.coerceIn(500L, LOAD_LINKS_TIMEOUT_MS)
         val out = LinkedHashMap<String, Any?>()
         out["stage"] = "loadLinks"
         out["data"] = data
         val links = CopyOnWriteArrayList<Any?>()
         val subs = CopyOnWriteArrayList<Any?>()
         val t0 = System.currentTimeMillis()
-        val result = runIsolated(LOAD_LINKS_TIMEOUT_MS) {
+        val result = runIsolated(timeoutMs) {
             loadLinksInner(context, pluginPath, className, provider, data, links, subs)
         }
         if (result == null) {
-            out["timeoutMs"] = LOAD_LINKS_TIMEOUT_MS
+            out["timeoutMs"] = timeoutMs
             out["elapsedMs"] = System.currentTimeMillis() - t0
             out["ok"] = false
-            out["error"] = "loadLinks() a dépassé ${LOAD_LINKS_TIMEOUT_MS}ms (exécution isolée abandonnée)"
+            out["error"] = "loadLinks() a dépassé ${timeoutMs}ms (exécution isolée abandonnée)"
             val partial = describeLinks(links)
             out["sources"] = partial
             out["sourceCount"] = partial.size
