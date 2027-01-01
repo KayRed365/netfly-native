@@ -692,11 +692,12 @@ pub async fn repo_install_all(
     languages: Vec<String>,
     types: Vec<MediaKind>,
     force: Option<bool>,
+    selected_names: Option<Vec<String>>,
 ) -> Result<Vec<PluginDescriptor>, String> {
     let _operation = state.operation_lock.lock().await;
     let client = http_client()?;
     let cache_path = state.cache_path();
-    let plugins = resolve_repo_cached(
+    let mut plugins = resolve_repo_cached(
         &client,
         &cache_path,
         &repo_url,
@@ -705,6 +706,19 @@ pub async fn repo_install_all(
         force.unwrap_or(false),
     )
     .await?;
+    // Lazy source loading: callers may ask to install only the providers
+    // selected for the current title instead of downloading every .cs3 in
+    // a repository (some combined repos contain hundreds of plugins).
+    if let Some(names) = selected_names {
+        let wanted: std::collections::HashSet<String> = names.into_iter().collect();
+        let before = plugins.len();
+        plugins.retain(|plugin| wanted.contains(&plugin.name));
+        log::info!(
+            "[plugins] installation ciblée {}/{} plugin(s) pour {repo_url}",
+            plugins.len(),
+            before
+        );
+    }
     let total = plugins.len();
     let plugins_dir = state.plugins_dir.clone();
     let manifest_path = state.manifest_path();
