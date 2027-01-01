@@ -52,7 +52,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-linux-android
-      # Pas de rust-cache : Cargo.lock committé + build froid reproductible.
 
       - name: npm install + dist
         shell: bash
@@ -70,10 +69,6 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # Garde : settings.gradle = artefact de l'init. NOTE —
-          # `tauri.settings.gradle` est écrit par tauri-build pendant la
-          # compile Rust android, PAS par l'init ; le warm-up qui échoue
-          # dessus avant la compile est NORMAL (continue-on-error).
           OK=0
           for i in 1 2 3; do
             rm -rf src-tauri/gen/android
@@ -100,9 +95,6 @@ jobs:
         shell: bash
         run: |
           cd src-tauri/gen/android && chmod +x gradlew
-          # 4 tentatives + sleeps : Maven Central repond 429 aux runners GitHub ;
-          # la fenetre de throttling dure 1-2 min, le pre-telechargement des
-          # deps buildSrc (kotlin-dsl -> kotlin-stdlib 2.4.21) doit s'etaler.
           for attempt in 1 2 3 4; do
             echo "--- gradle warm-up attempt $attempt/4 ---" | tee -a "$LOG"
             if ./gradlew help --refresh-dependencies 2>&1 | tail -n 20 | tee -a "$LOG"; then
@@ -137,12 +129,6 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # FIX 16/12 (run 49821044427, preuve capture 01-home.png) : le debug
-          # APK se déclare versionName 0.1.0 (tauri.conf.json) alors que la
-          # release courante est 0.1.247 — la modale OTA « Nouvelle version
-          # Android disponible » recouvre l'écran dès le lancement et masque
-          # le ToS que la spec attend. On aligne la version du debug sur celle
-          # du manifest R2 : un appareil à jour n'affiche PAS de mise à jour.
           R2_MANIFEST="https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/latest-android.json"
           RELV="$(curl -sf --max-time 20 "$R2_MANIFEST" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{console.log('')}})")"
           if [ -n "$RELV" ]; then
@@ -151,10 +137,6 @@ jobs:
           else
             echo "::warning::manifest R2 illisible — le debug garde 0.1.0, la modale OTA sera fermée par la spec (Plus tard)"
           fi
-          # Retry : Maven Central repond 429 (Too Many Requests) aux runners
-          # GitHub ; kotlin-dsl 6.7.13 (Gradle 9.9.2) resout kotlin-stdlib
-          # 2.4.21 au premier configure de buildSrc - 3 tentatives absorbent
-          # la fenetre de throttling.
           for attempt in 1 2 3; do
             echo "--- tauri android build attempt $attempt/3 ---" | tee -a "$LOG"
             if npx -y @tauri-apps/cli@2.13.0 android build --apk --debug --target x86_64 --ci 2>&1 | tail -n 40 | tee -a "$LOG"; then
@@ -191,10 +173,6 @@ jobs:
     name: "E2E APK : installation + lancement + stabilité (adb)"
     needs: build
     runs-on: ubuntu-latest
-    # 3 tentatives de 35 min + boot émulateur + setup : le boot des runners
-    # sans GPU atteint désormais ~20 min (QA 2026-12 : « fiche 1/10 OK —
-    # process vivant » à T-25 min, timeout avant la fin de la navigation).
-    # Les budgets 75 puis 100 min annulaient le job sans verdict.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
@@ -213,8 +191,6 @@ jobs:
           echo "KVM : $(ls /dev/kvm 2>/dev/null || echo ABSENT)"
           ls -l /dev/kvm || true
           groups || true
-      # ubuntu-26.04 : le runner n'est PAS dans le groupe kvm, l'émulateur
-      # meurt sur « This user doesn't have permissions to use KVM ».
       - name: KVM permissions
         run: |
           sudo chmod 666 /dev/kvm
@@ -225,10 +201,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
-          NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
+          NETFLY_PWA_URL: https://deploy-preview-107--netflystreaming517.netlify.app
         with:
-          # Android 9 / API 28 = version minimale réellement utilisée sur le S8.
-          # Ce smoke test vérifie les API optionnelles et le runtime sur le niveau cible.
           api-level: 28
           arch: x86_64
           target: default
