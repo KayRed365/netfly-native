@@ -293,8 +293,8 @@ jobs:
             grep -q '127.0.0.1' /tmp/netfly-network-security.xml || { echo "127.0.0.1 loopback exception missing from compiled APK"; exit 1; }
             grep -q 'localhost' /tmp/netfly-network-security.xml || { echo "localhost exception missing from compiled APK"; exit 1; }
             grep -q 'cleartextTrafficPermitted' /tmp/netfly-network-security.xml || { echo "cleartext policy missing from compiled APK"; exit 1; }
-            grep -q 'false' /tmp/netfly-network-security.xml || { echo "base-config cleartext=false missing"; exit 1; }
-            grep -q 'true' /tmp/netfly-network-security.xml || { echo "loopback domain-config cleartext=true missing"; exit 1; }
+            grep -Eq 'cleartextTrafficPermitted.*(false|0x0)' /tmp/netfly-network-security.xml || { echo "base-config cleartext=false missing"; exit 1; }
+            grep -Eq 'cleartextTrafficPermitted.*(true|0xffffffff)' /tmp/netfly-network-security.xml || { echo "loopback domain-config cleartext=true missing"; exit 1; }
             echo "PASS: manifest references network security config; compiled config limits cleartext to loopback"
           done
       - name: Prove the APK is signed and not empty
