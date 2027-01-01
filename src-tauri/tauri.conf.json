@@ -5,7 +5,7 @@
     "identifier": "ai.netfly.app",
     "build": {
         "beforeDevCommand": "npm run dev",
-        "beforeBuildCommand": "",
+        "beforeBuildCommand": "npm run build",
         "devUrl": "http://localhost:1420",
         "frontendDist": "../dist"
     },
@@ -14,7 +14,7 @@
         "windows": [
             {
                 "title": "Netfly",
-                "url": "index.html",
+                "url": "https://netfly.netflyapp.workers.dev/?native=1",
                 "width": 1280,
                 "height": 800,
                 "minWidth": 960,
