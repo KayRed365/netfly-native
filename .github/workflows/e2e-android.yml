@@ -227,9 +227,12 @@ jobs:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
           NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
         with:
-          # Android 9 / API 28 = version minimale réellement utilisée sur le S8.
-          # Ce smoke test vérifie les API optionnelles et le runtime sur le niveau cible.
-          api-level: 28
+          # L’image API 28 embarque WebView 66, trop ancien pour le bundle PWA actuel
+          # (syntaxe JS moderne). Le S8 de Kay expose WebView 138 : tester le rendu
+          # avec un système récent évite de confondre l’ancien WebView de l’émulateur
+          # avec une régression de l’application. La compatibilité Android 9 reste
+          # couverte par le minSdk/build ; le rendu doit être vérifié sur appareil réel.
+          api-level: 35
           arch: x86_64
           target: default
           disable-linux-hw-accel: false
