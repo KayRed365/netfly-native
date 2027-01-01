@@ -211,10 +211,20 @@ const run = async () => {
     }
     console.log(`[e2e-windows] ${installed} source(s) prête(s) — titre : « ${lastHeading} »`);
 
-    // 7. Aucune erreur affichée.
+    // 7. Une erreur de manifeste/dépôt reste bloquante. En revanche, les
+    //    404 isolés de plugins sont des avertissements de synchronisation
+    //    partielle : les autres .cs3 doivent rester installés et utilisables.
     const syncError = await browser.$('[data-testid="sync-error"]', { strict: false });
     if (await syncError.isExisting()) {
-      fail(`erreur de synchronisation affichée : ${await textOf(syncError)}`);
+      fail(`erreur de synchronisation du dépôt affichée : ${await textOf(syncError)}`);
+    }
+    const syncWarning = await browser.$('[data-testid="sync-warning"]', { strict: false });
+    if (await syncWarning.isExisting()) {
+      const warningText = await textOf(syncWarning);
+      console.log(`[e2e-windows] avertissement partiel conservé : ${warningText}`);
+      assert.match(warningText, /Synchronisation partielle/i);
+    } else {
+      console.log('[e2e-windows] aucun échec de plugin individuel signalé');
     }
 
     // 8. CHANTIER 2 + MISSION 2026-12-18 — MIGRATION des URLs mortes : la liste
