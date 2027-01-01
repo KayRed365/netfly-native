@@ -515,6 +515,8 @@ pub async fn download_resume(
 /* segment, pause/reprise par segments (download_pause/download_resume). */
 /* ------------------------------------------------------------------ */
 
+fn playlist_uses_fmp4_hint(url: &str) -> bool { url.to_ascii_lowercase().contains(".m4s") || url.to_ascii_lowercase().contains("fmp4") }
+
 fn hls_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
@@ -572,9 +574,27 @@ async fn hls_media_playlist(client: &reqwest::Client, url: reqwest::Url) -> Resu
 
 /// D'une playlist média : (URI du segment d'initialisation #EXT-X-MAP si
 /// présent, liste ordonnée des URIs de segments).
-fn hls_parse_media(text: &str) -> (Option<String>, Vec<String>) {
+#[derive(Clone, Debug)]
+struct HlsSegment {
+    uri: String,
+    byte_range: Option<(u64, u64)>, // inclusive start/end
+}
+
+fn parse_hls_range(value: &str, previous_end: Option<u64>) -> Option<(u64, u64)> {
+    let (length, offset) = value.trim().split_once('@')
+        .map(|(l, o)| (l, o.parse::<u64>().ok()))
+        .unwrap_or((value.trim(), None));
+    let length = length.parse::<u64>().ok()?;
+    if length == 0 { return None; }
+    let start = offset.or(previous_end.map(|v| v + 1)).unwrap_or(0);
+    Some((start, start.checked_add(length - 1)?))
+}
+
+fn hls_parse_media(text: &str) -> (Option<String>, Vec<HlsSegment>) {
     let mut init: Option<String> = None;
-    let mut segments: Vec<String> = Vec::new();
+    let mut segments: Vec<HlsSegment> = Vec::new();
+    let mut pending_range: Option<String> = None;
+    let mut last_end_by_uri: HashMap<String, u64> = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
         if let Some(attrs) = line.strip_prefix("#EXT-X-MAP:") {
@@ -584,8 +604,15 @@ fn hls_parse_media(text: &str) -> (Option<String>, Vec<String>) {
                     kv.strip_prefix("URI=\"").and_then(|v| v.strip_suffix('"').map(String::from))
                 });
             }
+        } else if let Some(value) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+            pending_range = Some(value.trim().to_string());
         } else if !line.is_empty() && !line.starts_with('#') {
-            segments.push(String::from(line));
+            let range = pending_range.take().and_then(|raw| {
+                let previous = last_end_by_uri.get(line).copied();
+                parse_hls_range(&raw, previous)
+            });
+            if let Some((_, end)) = range { last_end_by_uri.insert(line.to_string(), end); }
+            segments.push(HlsSegment { uri: line.to_string(), byte_range: range });
         }
     }
     (init, segments)
@@ -630,17 +657,44 @@ async fn fetch_bytes(client: &reqwest::Client, url: reqwest::Url, what: &str) ->
 
 /// P5.12 : 2 essais par segment (les hébergeurs HLS lâchent régulièrement une
 /// requête isolée ; un échec isolé ne doit pas tuer tout le fichier).
-async fn fetch_segment(client: &reqwest::Client, seg_url: reqwest::Url) -> Result<Vec<u8>, String> {
+async fn fetch_segment(
+    client: &reqwest::Client,
+    seg_url: reqwest::Url,
+    byte_range: Option<(u64, u64)>,
+) -> Result<Vec<u8>, String> {
     let mut last = String::new();
     for attempt in 1..=2 {
-        match fetch_bytes(client, seg_url.clone(), "segment").await {
-            Ok(b) => return Ok(b),
-            Err(e) => {
-                last = e;
-                if attempt == 1 {
-                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                }
+        let request = client.get(seg_url.clone()).header("Referer", BFF_REFERER);
+        let response = if let Some((start, end)) = byte_range {
+            request.header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .timeout(std::time::Duration::from_secs(60)).send().await
+        } else {
+            request.timeout(std::time::Duration::from_secs(60)).send().await
+        };
+        let result = match response.and_then(|r| r.error_for_status()) {
+            Ok(resp) => {
+                let status = resp.status();
+                let body = resp.bytes().await.map_err(|e| e.to_string());
+                body.and_then(|bytes| {
+                    if let Some((start, end)) = byte_range {
+                        let expected = (end - start + 1) as usize;
+                        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                            if bytes.len() == expected { Ok(bytes.to_vec()) }
+                            else { Err(format!("BYTERANGE incomplet: {} octets reçus, {expected} attendus", bytes.len())) }
+                        } else if status == reqwest::StatusCode::OK {
+                            let from = start as usize;
+                            let to = end as usize + 1;
+                            if bytes.len() >= to { Ok(bytes[from..to].to_vec()) }
+                            else { Err("serveur a ignoré Range et la ressource est trop courte".into()) }
+                        } else { Err(format!("réponse Range inattendue: {status}")) }
+                    } else { Ok(bytes.to_vec()) }
+                })
             }
+            Err(e) => Err(e.to_string()),
+        };
+        match result {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => { last = e; if attempt == 1 { tokio::time::sleep(std::time::Duration::from_millis(700)).await; } }
         }
     }
     Err(format!("segment échoué après 2 essais: {last}"))
@@ -666,15 +720,16 @@ pub async fn download_hls_start(
     let file_name = sanitize_name(&name, &url);
     let mut stem = file_name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(file_name.clone());
     if stem.is_empty() { stem = "telechargement".into(); }
-    let mut path: PathBuf = dir.join(format!("{stem}.ts"));
+    let extension = if playlist_uses_fmp4_hint(&url) { "mp4" } else { "ts" };
+    let mut path: PathBuf = dir.join(format!("{stem}.{extension}"));
     let mut i = 2u32;
     while path.exists() {
-        path = dir.join(format!("{stem} ({i}).ts"));
+        path = dir.join(format!("{stem} ({i}).{extension}"));
         i += 1;
     }
 
     let status = HttpDownloadStatus {
-        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(format!("{stem}.ts")),
+        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(format!("{stem}.{extension}")),
         downloaded_bytes: 0,
         total_bytes: 0,
         done: false,
@@ -792,14 +847,15 @@ async fn run_hls_download_resumed(
             result = Outcome::Completed { written, total: written };
             break;
         };
-        let seg_url = match hls_resolve(&media_url, seg) {
+        let segment = &segments[done_segments];
+        let seg_url = match hls_resolve(&media_url, &segment.uri) {
             Some(u) => u,
             None => {
                 result = Outcome::Failed { written, error: format!("segment invalide: {seg}") };
                 break;
             }
         };
-        let bytes = match fetch_segment(&client, seg_url).await {
+        let bytes = match fetch_segment(&client, seg_url, segment.byte_range).await {
             Ok(b) => b,
             Err(e) => {
                 result = Outcome::Failed { written, error: e };
