@@ -1028,11 +1028,10 @@ mod hls_parser_tests {
         let ctl = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let outcome = run_hls_download_resumed(url, path.clone(), reg, ctl, key, 0).await;
-        assert!(matches!(outcome, Outcome::Completed { .. }), "HLS integration failed: {}", match outcome {
-            Outcome::Failed { error, .. } => error,
-            Outcome::Paused { .. } => "unexpected pause".into(),
-            Outcome::Completed { .. } => "unexpected completed state".into(),
-        });
+        if let Outcome::Failed { error, .. } = &outcome {
+            panic!("HLS integration failed: {error}");
+        }
+        assert!(matches!(&outcome, Outcome::Completed { .. }), "HLS integration unexpectedly paused");
         server.await.unwrap();
         let assembled = tokio::fs::read(&path).await.unwrap();
         assert_eq!(assembled, b"INITABCDEF");
