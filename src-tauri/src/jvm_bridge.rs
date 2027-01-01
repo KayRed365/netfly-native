@@ -336,14 +336,15 @@ fn default_search_timeout_ms(is_android: bool) -> u64 {
 /// Runs the provider's real `loadLinks()` and returns normalized direct streams
 /// as `{host, lang, quality, url, type}`. `class_name` and `provider` are optional:
 /// the bridge falls back to the manifest entry class and the first provider.
-#[tauri::command] pub async fn jvm_load_links(app:AppHandle,state:State<'_,AppState>,plugin_path:String,class_name:Option<String>,provider:Option<String>,data:String)->Result<BridgeResponse,String>{
+#[tauri::command] pub async fn jvm_load_links(app:AppHandle,state:State<'_,AppState>,plugin_path:String,class_name:Option<String>,provider:Option<String>,data:String,timeout_ms:Option<u64>)->Result<BridgeResponse,String>{
     #[cfg(target_os="android")]
     {
         // Android : moteur dex natif via netflyplayer (DexClassLoader sur le
         // .cs3 + library-android en parent). Le résultat suit EXACTEMENT la
         // forme de LinkExtractor.loadLinks du pont desktop (sources[{host,url,
         // quality,lang,type}], directCount, extractorsUsed, ...).
-        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3LoadLinks",serde_json::json!({"pluginPath":plugin_path,"className":class_name,"provider":provider,"data":data})).await?;
+        let timeout_ms=timeout_ms.unwrap_or(60_000).clamp(500,60_000);
+        let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3LoadLinks",serde_json::json!({"pluginPath":plugin_path,"className":class_name,"provider":provider,"data":data,"timeoutMs":timeout_ms})).await?;
         return Ok(BridgeResponse{ok:raw.get("ok").and_then(Value::as_bool).unwrap_or(false),id:Some("loadLinks".into()),result:Some(raw.get("result").cloned().unwrap_or(Value::Null)),error:None});
     }
     #[cfg(not(target_os="android"))]

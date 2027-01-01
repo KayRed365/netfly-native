@@ -827,19 +827,24 @@ impl Engine {
                 .map_err(|e| format!("PLAY_ERROR_ACTIVATE: unpause: {e:#}"))?;
         }
 
-        let file_name = handle
+        let (file_name, file_size) = handle
             .with_metadata(|m| {
-                m.file_infos
-                    .get(file_index)
-                    .map(|fi| fi.relative_filename.display().to_string())
+                m.file_infos.get(file_index).map(|fi| (
+                    fi.relative_filename.display().to_string(),
+                    fi.len,
+                ))
             })
             .ok()
             .flatten()
-            .unwrap_or_else(|| format!("file{file_index}"));
+            .unwrap_or_else(|| (format!("file{file_index}"), 0));
         let info_hash = handle.info_hash().as_string();
         let stream_url = format!(
             "http://127.0.0.1:{}/torrents/{}/stream/{}",
             self.port, torrent_id, file_index
+        );
+        log::info!(
+            "torrent PLAY ready id={} hash={} file_index={} file={} size_bytes={} mime={}",
+            torrent_id, info_hash, file_index, file_name, file_size, mime_for(&file_name)
         );
         let now = now_ms();
         let mut plays = self.plays.lock().await;
@@ -1632,10 +1637,19 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
     };
     let mime = mime_for(&name);
     let disp_name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string();
+    log::info!(
+        "torrent HTTP request method={} id={} file_index={} file={} len={} range={} mime={}",
+        method, id, file_index, disp_name, len,
+        range_header.as_deref().unwrap_or("none"), mime
+    );
 
     let (start, end, partial) = match range_header.as_deref().and_then(|r| parse_range(r, len)) {
         Some((s, e)) => (s, e, true),
         None if range_header.is_some() && len > 0 => {
+            log::warn!(
+                "torrent HTTP unsatisfied range id={} file_index={} len={} range={}",
+                id, file_index, len, range_header.as_deref().unwrap_or("")
+            );
             let head = format!(
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
             );
@@ -1666,17 +1680,38 @@ async fn handle_conn(mut sock: TcpStream, handles: Handles) -> anyhow::Result<()
 
     stream.seek(std::io::SeekFrom::Start(start)).await?;
     let mut remaining = count;
+    let mut served = 0u64;
+    let mut early_eof = false;
     let mut chunk = vec![0u8; 256 * 1024];
     while remaining > 0 {
         let want = remaining.min(chunk.len() as u64) as usize;
-        let n = stream.read(&mut chunk[..want]).await?;
+        let n = match stream.read(&mut chunk[..want]).await {
+            Ok(n) => n,
+            Err(e) => {
+                log::warn!("torrent HTTP read error id={} file_index={} served_bytes={} error={}", id, file_index, served, e);
+                return Err(e.into());
+            }
+        };
         if n == 0 {
+            early_eof = true;
             break;
         }
         if sock.write_all(&chunk[..n]).await.is_err() {
-            break;
-        } // player closed / seeked
+            break; // player closed / seeked
+        }
+        served += n as u64;
         remaining -= n as u64;
+    }
+    if early_eof {
+        log::warn!(
+            "torrent HTTP early EOF id={} file_index={} range={} served_bytes={} expected_bytes={} len={}",
+            id, file_index, range_header.as_deref().unwrap_or("none"), served, count, len
+        );
+    } else {
+        log::info!(
+            "torrent HTTP response id={} file_index={} status={} range_start={} range_end={} served_bytes={}",
+            id, file_index, if partial { 206 } else { 200 }, start, end, served
+        );
     }
     Ok(())
 }

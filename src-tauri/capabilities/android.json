@@ -1,20 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "android-ota",
-  "description": "OTA Android : installateur APK systeme (tauri-plugin-android-installer, ACTION_VIEW + package-archive). Android uniquement, comme desktop.json pour le bureau : sur les autres plateformes le plugin n'existe pas et la capability est ignoree.",
-  "platforms": [
-    "android"
-  ],
-  "windows": [
-    "main"
-  ],
+  "description": "Android OTA installer capability for the public Cloudflare Workers PWA.",
+  "platforms": ["android"],
+  "windows": ["main"],
   "remote": {
     "urls": [
       "https://netfly.netflyapp.workers.dev/*",
       "https://netfly.netflyapp.workers.dev"
     ]
   },
-  "permissions": [
-    "android-installer:default"
-  ]
+  "permissions": ["android-installer:default"]
 }

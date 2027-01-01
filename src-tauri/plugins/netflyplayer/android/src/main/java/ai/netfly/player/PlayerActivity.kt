@@ -8,11 +8,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -20,6 +24,12 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.ui.PlayerView
+import okhttp3.OkHttpClient
+import java.io.IOException
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 
 /**
  * Full-screen player.
@@ -68,6 +78,7 @@ class PlayerActivity : AppCompatActivity() {
         view = pv
 
         val url = intent.getStringExtra(EXTRA_URL) ?: run { finish(); return }
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Netfly"
         val audioUrl = intent.getStringExtra(EXTRA_AUDIO_URL)
         val subtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)
         val delayMs = intent.getLongExtra(EXTRA_AUDIO_DELAY, 0L)
@@ -75,9 +86,26 @@ class PlayerActivity : AppCompatActivity() {
         // The torrent stream server is plain local HTTP and answers Range
         // requests; allow cross-protocol redirects so a host that bounces to
         // https still resolves.
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+        val systemProxySelector = ProxySelector.getDefault()
+        val loopbackAwareProxySelector = object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> {
+                val host = uri.host?.lowercase()
+                if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+                    return listOf(Proxy.NO_PROXY)
+                }
+                return systemProxySelector?.select(uri) ?: listOf(Proxy.NO_PROXY)
+            }
+
+            override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) {
+                systemProxySelector?.connectFailed(uri, sa, ioe)
+            }
+        }
+        val httpClient = OkHttpClient.Builder()
+            .proxySelector(loopbackAwareProxySelector)
+            .build()
+        val http = OkHttpDataSource.Factory(httpClient)
             .setUserAgent("Netfly/1.0 (Android)")
+        android.util.Log.i("NetflyPlayer", "loopback Proxy.NO_PROXY enabled for 127.0.0.1/localhost")
         val factory = DefaultMediaSourceFactory(http)
 
         var video: MediaSource = factory.createMediaSource(MediaItem.fromUri(Uri.parse(url)))
@@ -115,7 +143,42 @@ class PlayerActivity : AppCompatActivity() {
             source = MergingMediaSource(source, subSource)
         }
 
-        val p = ExoPlayer.Builder(this).build()
+        // Le lecteur natif est le secours explicite lorsque le décodeur
+        // HTML5/WebView refuse un torrent MKV/HEVC ou un flux lourd.
+        val renderers = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs
+                5_000,  // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+        val p = ExoPlayer.Builder(this, renderers)
+            .setLoadControl(loadControl)
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val format = p.videoFormat
+                if (format != null) {
+                    android.util.Log.i(
+                        "NetflyPlayer",
+                        "[torrent] video_track title=$title mime=${format.sampleMimeType} codecs=${format.codecs} dimensions=${format.width}x${format.height}"
+                    )
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val format = p.videoFormat
+                android.util.Log.e(
+                    "NetflyPlayer",
+                    "[torrent] exoplayer_error code=${error.errorCodeName} mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} file=${Uri.parse(url).lastPathSegment} title=$title",
+                    error
+                )
+            }
+        })
         p.setMediaSource(source)
         p.prepare()
         p.playWhenReady = true

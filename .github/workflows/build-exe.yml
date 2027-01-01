@@ -295,6 +295,14 @@ jobs:
           echo "R2 GET latest.json -> HTTP ${code}"
           [ "$code" = "200" ]
 
+      - name: Generate SHA256 manifest for test EXE
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          mkdir -p out
+          : > out/SHA256SUMS.txt
+          for f in out/*.exe; do [ -f "$f" ] && sha256sum "$f" >> out/SHA256SUMS.txt; done
+          cat out/SHA256SUMS.txt
       - name: Upload EXE artifact (best effort, quota-safe)
         continue-on-error: true
         uses: actions/upload-artifact@v4
