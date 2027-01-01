@@ -45,7 +45,7 @@ dependencies {
     // plugins. Version alignée sur library-jvm du pont desktop
     // (scripts/build_jvm_bridge.sh). Le dépôt JitPack est injecté dans
     // gen/android/build.gradle.kts par build-apk.yml (étape gradle patch).
-    implementation("com.github.recloudstream.cloudstream:library-android:master-5024ace292-1")
+    implementation("com.github.recloudstream.cloudstream:library-android:5024ace292")
 
     // media3: the only Android stack that can merge a video source and a
     // separate audio source at playback time without re-encoding.
