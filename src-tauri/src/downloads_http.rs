@@ -1068,7 +1068,7 @@ shared.mp4
                         .find_map(|line| line.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string()))
                         .expect("range header must be present");
                     let bounds = range.strip_prefix("bytes=").expect("valid Range header");
-                    format!("Content-Range: bytes {bounds}/10\\r\\n")
+                    format!("Content-Range: bytes {bounds}/10\r\n")
                 } else { String::new() };
                 let response = format!(
                     "HTTP/1.1 {status}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
