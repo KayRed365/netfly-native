@@ -78,7 +78,7 @@ jobs:
           cp -a pwa-src/dist/. dist/
           test -s dist/index.html
           echo "Embedded PWA bundle: $(find dist/assets -type f | wc -l) assets"
-          echo "PWA Android 66 compatibility source: 042a747ec170c08a9df2c853327604148f9c9c09 (embedded, no rebuild)"
+          echo "PWA Android 66 compatibility source: e2413066f776560d48f3ede94b672bcce0af261d (globalThis polyfill included)"
       - name: Icônes (offline, scripts/make_icon.py)
         shell: bash
         run: |
