@@ -149,7 +149,7 @@ jobs:
         if: env.TAURI_SIGNING_PRIVATE_KEY != ''
         shell: bash
         run: |
-          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));c.bundle.createUpdaterArtifacts=true;const r=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const e=[];e.push('https://github.com/KayRed365/netfly-native/releases/download/native-latest/latest.json');if(r)e.push(r+'/latest.json');c.plugins=c.plugins||{};c.plugins.updater={pubkey:process.env.TAURI_UPDATER_PUBKEY||'',endpoints:e};fs.writeFileSync(p,JSON.stringify(c,null,2))" 2>&1 | tee -a exe.log
+          node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p));c.bundle.createUpdaterArtifacts=true;const r=(process.env.R2_PUBLIC_URL||'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev').replace(/\/+$/,'');const e=[];e.push('https://github.com/KayRed365/netfly-native/releases/download/native-latest/latest.json');if(r)e.push(r+'/latest.json');c.plugins=c.plugins||{};c.plugins.updater={pubkey:process.env.TAURI_UPDATER_PUBKEY||'',endpoints:e};fs.writeFileSync(p,JSON.stringify(c,null,2))" 2>&1 | tee -a exe.log
 
       - name: Build Tauri app
         shell: bash
@@ -194,7 +194,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
-          node -e "const fs=require('fs'),path=require('path');const version=require('./package.json').version;const files=fs.readdirSync('out');const i=files.find(f=>f.endsWith('-setup.exe'))||files.find(f=>f.endsWith('.msi'));if(!i)process.exit(1);const sf=files.find(f=>f===i+'.sig');const signature=sf?fs.readFileSync(path.join('out',sf),'utf8').trim():'';const r=(process.env.R2_PUBLIC_URL||'').replace(/\/+$/,'');const base=r?r+'/windows/':'https://github.com/KayRed365/netfly-native/releases/download/native-latest/';const m={version,notes:'Netfly native '+version,pub_date:new Date().toISOString(),platforms:{'windows-x86_64':{signature,url:base+encodeURIComponent(i)}}};fs.writeFileSync('out/latest.json',JSON.stringify(m,null,2))"
+          node -e "const fs=require('fs'),path=require('path');const version=require('./package.json').version;const files=fs.readdirSync('out');const i=files.find(f=>f.endsWith('-setup.exe'))||files.find(f=>f.endsWith('.msi'));if(!i)process.exit(1);const sf=files.find(f=>f===i+'.sig');const signature=sf?fs.readFileSync(path.join('out',sf),'utf8').trim():'';const r=(process.env.R2_PUBLIC_URL||'https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev').replace(/\/+$/,'');const base=r+'/windows/';const m={version,notes:'Netfly native '+version,pub_date:new Date().toISOString(),platforms:{'windows-x86_64':{signature,url:base+encodeURIComponent(i)}}};fs.writeFileSync('out/latest.json',JSON.stringify(m,null,2))"
 
       - name: Publish to GitHub Release
         if: github.ref == 'refs/heads/main'
@@ -234,6 +234,63 @@ jobs:
         run: |
           BASE="${R2_PUBLIC_URL%/}"
           for u in "$BASE/latest.json" $(for f in out/*.msi out/*-setup.exe; do [ -f "$f" ] && echo "$BASE/windows/$(basename "$f")"; done); do echo "$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 "$u") $u"; done
+
+      - name: Upload Windows artifacts to Cloudflare R2 (primary)
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        env:
+          R2_API_TOKEN: ${{ secrets.R2_API_TOKEN }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          GH_ADMIN_TOKEN: ${{ secrets.GH_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_API_TOKEN:-}" ] && [ -n "${GH_ADMIN_TOKEN:-}" ]; then
+            R2_API_TOKEN=$(curl -fsSL --max-time 30 \
+              -H "Authorization: Bearer ${GH_ADMIN_TOKEN}" \
+              -H "Accept: application/vnd.github.raw" \
+              "https://api.github.com/repos/KayRed365/ZAI_WORKFLOWS/contents/ZAI_CLOUDFARE" 2>/dev/null | tr -d '[:space:]')
+          fi
+          ACCOUNT="${R2_ACCOUNT_ID:-73c26826d8d548710fc204fc1b123649}"
+          BUCKET="${R2_BUCKET:-netfly-releases}"
+          if [ -z "${R2_API_TOKEN:-}" ]; then
+            echo "::warning::R2 token unavailable; Windows assets remain on GitHub Release only."
+            exit 0
+          fi
+          API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/r2/buckets/${BUCKET}/objects"
+          upload() {
+            local file="$1" key="$2" type="$3"
+            [ -f "$file" ] || return 0
+            local code
+            code=$(curl -sS --max-time 300 -o /tmp/r2-windows-response.json -w "%{http_code}" -X PUT \
+              -H "Authorization: Bearer ${R2_API_TOKEN}" \
+              -H "Content-Type: ${type}" \
+              --data-binary @"$file" "${API}/${key}")
+            echo "R2 PUT ${key} -> HTTP ${code}"
+            cat /tmp/r2-windows-response.json
+            [ "$code" = "200" ] || return 1
+            python -c "import json; d=json.load(open('/tmp/r2-windows-response.json')); raise SystemExit(0 if d.get('success') is True else 1)"
+          }
+          for f in out/*.msi out/*-setup.exe out/*.sig; do
+            [ -f "$f" ] || continue
+            upload "$f" "windows/$(basename "$f")" "application/octet-stream"
+          done
+          upload out/latest.json latest.json application/json
+
+      - name: Verify public Windows R2 URLs
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        run: |
+          BASE="${R2_PUBLIC_URL:-https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev}"
+          BASE="${BASE%/}"
+          for f in out/*.msi out/*-setup.exe; do
+            [ -f "$f" ] || continue
+            code=$(curl -sS --max-time 30 -o /dev/null -w "%{http_code}" -r 0-0 "${BASE}/windows/$(basename "$f")")
+            echo "R2 GET $(basename "$f") -> HTTP ${code}"
+          done
+          code=$(curl -sS --max-time 30 -o /dev/null -w "%{http_code}" "${BASE}/latest.json")
+          echo "R2 GET latest.json -> HTTP ${code}"
 
       - name: Upload EXE artifact (best effort, quota-safe)
         continue-on-error: true
