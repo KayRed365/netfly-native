@@ -920,6 +920,10 @@ mod hls_parser_tests {
         assert_eq!(parse_hls_range("16@0", None), Some((0, 15)));
     }
     #[test]
+    fn malformed_explicit_offset_is_not_treated_as_implicit() {
+        assert_eq!(parse_hls_range("16@bad", Some(99)), None);
+    }
+    #[test]
     fn map_uri_identifies_fmp4_playlist() {
         let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nsegment.m4s\n";
         let (init, segments) = hls_parse_media(text);
