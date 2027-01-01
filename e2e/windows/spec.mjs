@@ -176,7 +176,28 @@ const run = async () => {
     await browser.waitUntil(async () => browser.execute(() =>
       location.pathname === '/extensions' && !!document.querySelector('#root')
     ), { timeout: 30_000, timeoutMsg: 'navigation SPA vers /extensions non appliquée' });
-    const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000);
+    // Attendre que la page lazy-loaded soit réellement montée, pas seulement
+    // que l'URL ait changé. En cas d'absence du contrôle, capturer l'état
+    // Tauri/auth/DOM pour distinguer une navigation SPA d'un bridge natif absent.
+    await browser.waitUntil(async () => browser.execute(() =>
+      document.body?.innerText?.includes('Dépôts') ||
+      document.body?.innerText?.includes('nécessite un compte') ||
+      document.body?.innerText?.includes('Chargement')
+    ), { timeout: 30_000, timeoutMsg: 'la page Extensions ne rend aucun contenu' });
+    const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000)
+      .catch(async (error) => {
+        const diag = await browser.execute(() => ({
+          href: location.href,
+          title: document.title,
+          text: (document.body?.innerText || '').slice(0, 2400),
+          tauriCore: Boolean(window.__TAURI__?.core?.invoke),
+          root: Boolean(document.querySelector('#root')),
+          syncButton: Boolean(document.querySelector('[data-testid="sync-button"]')),
+          syncError: document.querySelector('[data-testid="sync-error"]')?.textContent || null,
+        })).catch((cause) => ({ diagnosticError: String(cause) }));
+        console.error('[e2e-windows] Extensions diagnostic:', JSON.stringify(diag));
+        throw new Error(`bouton Resynchroniser absent: ${JSON.stringify(diag)}; cause=${error.message}`);
+      });
     await syncBtn.waitForEnabled({ timeout: 60_000 });
 
     // La réconciliation automatique peut tourner : on attend la fin du
