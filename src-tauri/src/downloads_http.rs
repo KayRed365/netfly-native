@@ -579,12 +579,17 @@ struct HlsSegment {
 }
 
 fn parse_hls_range(value: &str, previous_end: Option<u64>) -> Option<(u64, u64)> {
-    let (length, offset) = value.trim().split_once('@')
-        .map(|(l, o)| (l, o.parse::<u64>().ok()))
-        .unwrap_or((value.trim(), None));
-    let length = length.parse::<u64>().ok()?;
+    let value = value.trim();
+    let (length_text, explicit_start) = if let Some((length, offset)) = value.split_once('@') {
+        // An explicit but malformed offset is invalid; never reinterpret it
+        // as an implicit offset from the preceding segment.
+        (length, Some(offset.trim().parse::<u64>().ok()?))
+    } else {
+        (value, None)
+    };
+    let length = length_text.trim().parse::<u64>().ok()?;
     if length == 0 { return None; }
-    let start = match offset { Some(v) => v, None => previous_end?.checked_add(1)? };
+    let start = match explicit_start { Some(v) => v, None => previous_end?.checked_add(1)? };
     Some((start, start.checked_add(length - 1)?))
 }
 
@@ -854,7 +859,7 @@ async fn run_hls_download_resumed(
         let seg_url = match hls_resolve(&media_url, &segment.uri) {
             Some(u) => u,
             None => {
-                result = Outcome::Failed { written, error: format!("segment invalide: {seg}") };
+                result = Outcome::Failed { written, error: format!("segment invalide: {}", segment.uri) };
                 break;
             }
         };
