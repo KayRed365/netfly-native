@@ -698,16 +698,26 @@ async fn fetch_segment(
         let result = match response.and_then(|r| r.error_for_status()) {
             Ok(resp) => {
                 let status = resp.status();
+                let content_range = resp.headers().get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|value| value.to_str().ok()).map(str::to_string);
                 let body = resp.bytes().await.map_err(|e| e.to_string());
                 body.and_then(|bytes| {
                     if let Some((start, end)) = byte_range {
                         let expected = (end - start + 1) as usize;
                         if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                            let expected_header = format!("bytes {start}-{end}/");
+                            if !content_range.as_deref().is_some_and(|value| value.starts_with(&expected_header)) {
+                                return Err(format!(
+                                    "Content-Range incohérent: reçu {}, attendu {expected_header}<total>",
+                                    content_range.as_deref().unwrap_or("absent")
+                                ));
+                            }
                             if bytes.len() == expected { Ok(bytes.to_vec()) }
                             else { Err(format!("BYTERANGE incomplet: {} octets reçus, {expected} attendus", bytes.len())) }
                         } else if status == reqwest::StatusCode::OK {
-                            let from = start as usize;
-                            let to = end as usize + 1;
+                            let from = usize::try_from(start).map_err(|_| "offset BYTERANGE trop grand".to_string())?;
+                            let to = usize::try_from(end).ok().and_then(|v| v.checked_add(1))
+                                .ok_or_else(|| "fin BYTERANGE trop grande".to_string())?;
                             if bytes.len() >= to { Ok(bytes[from..to].to_vec()) }
                             else { Err("serveur a ignoré Range et la ressource est trop courte".into()) }
                         } else { Err(format!("réponse Range inattendue: {status}")) }
@@ -966,8 +976,11 @@ mod hls_parser_tests {
             let n = socket.read(&mut request).await.unwrap();
             let request = String::from_utf8_lossy(&request[..n]);
             assert!(request.to_ascii_lowercase().contains("range: bytes=2-4"), "missing Range header: {request}");
+            let content_range = if status.starts_with("206") {
+                "Content-Range: bytes 2-4/8\r\n"
+            } else { "" };
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             socket.write_all(response.as_bytes()).await.unwrap();
@@ -1050,8 +1063,15 @@ shared.mp4
                     }
                     other => panic!("unexpected fixture path: {other}"),
                 };
+                let content_range = if target == "/shared.mp4" {
+                    let range = request_text.lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string()))
+                        .expect("range header must be present");
+                    let bounds = range.strip_prefix("bytes=").expect("valid Range header");
+                    format!("Content-Range: bytes {bounds}/10\\r\\n")
+                } else { String::new() };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
