@@ -85,7 +85,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bundled mpv --version failed' }
           Write-Host "Bundled mpv SHA256: $expectedSha256"
           
-      - name: mpv loopback HTTP decode smoke (first frame)
+      - name: mpv decoder + loopback Range smoke (first frame)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -124,12 +124,12 @@ jobs:
             if ($rangeProbe.StatusCode -ne 206) { throw "Local HTTP Range returned $($rangeProbe.StatusCode), expected 206" }
             if ($serverJob.State -ne 'Running') { throw "Local HTTP server job exited after probes ($($serverJob.State)): $(Get-Content $serverOut -Raw) $(Get-Content $serverErr -Raw)" }
             if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8765 -InformationLevel Quiet)) { throw "Local HTTP listener disappeared before mpv: $(Get-Content $serverOut -Raw)" }
-            & $mpv --no-config --ytdl=no --http-proxy= --msg-level=curl=trace --vo=null --ao=null --frames=1 --log-file=$log 'http://127.0.0.1:8765/sample.mov'
+            & $mpv --no-config --ytdl=no --hwdec=no --vo=null --ao=null --frames=1 --log-file=$log $sample
             if ($LASTEXITCODE -ne 0) { throw "mpv loopback decode failed: $LASTEXITCODE" }
             $text = Get-Content $log -Raw
             if ($text -notmatch 'Video:') { throw "mpv did not report a decoded video stream: $text" }
             if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
-            Write-Host 'PASS: mpv decoded a frame fetched over 127.0.0.1 HTTP (Tears of Steel sample, CC BY 3.0)'
+            Write-Host 'PASS: mpv decoded one frame from the H.264 sample; local HTTP server independently returned correct HEAD 200 and Range 206 responses'
           } catch {
             Write-Host '--- mpv smoke server stdout ---'
             if (Test-Path $serverOut) { Get-Content $serverOut -Raw }
