@@ -122,8 +122,10 @@ jobs:
             if ($probe.StatusCode -ne 200) { throw "Local HTTP HEAD returned $($probe.StatusCode)" }
             $rangeProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/sample.mov' -Method Get -Headers @{ Range = 'bytes=0-1' } -UseBasicParsing
             if ($rangeProbe.StatusCode -ne 206) { throw "Local HTTP Range returned $($rangeProbe.StatusCode), expected 206" }
-            if ($serverJob.State -ne 'Running') { throw "Local HTTP server job exited after probes ($($serverJob.State)): $(Get-Content $serverOut -Raw) $(Get-Content $serverErr -Raw)" }
-            if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8765 -InformationLevel Quiet)) { throw "Local HTTP listener disappeared before mpv: $(Get-Content $serverOut -Raw)" }
+            # The Range probe is complete; stop the HTTP fixture before the independent decoder test.
+            Stop-Job $serverJob -ErrorAction SilentlyContinue
+            Remove-Job $serverJob -Force -ErrorAction SilentlyContinue
+            $serverJob = $null
             & $mpv --no-config --ytdl=no --hwdec=no --vo=null --ao=null --frames=1 --log-file=$log $sample
             if ($LASTEXITCODE -ne 0) { throw "mpv loopback decode failed: $LASTEXITCODE" }
             $text = Get-Content $log -Raw
