@@ -98,7 +98,7 @@ jobs:
           if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
           $serverOut = Join-Path $smokeDir 'http.stdout.log'
           $serverErr = Join-Path $smokeDir 'http.stderr.log'
-          $server = Start-Process -FilePath python -ArgumentList @('-m','http.server','8765','--bind','127.0.0.1','--directory',$smokeDir) -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverOut -RedirectStandardError $serverErr
+          $server = Start-Process -FilePath python -ArgumentList @('scripts/mpv_smoke_server.py','--file',$sample,'--bind','127.0.0.1','--port','8765') -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverOut -RedirectStandardError $serverErr
           $proxyNames = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy')
           $savedProxy = @{}
           foreach ($name in $proxyNames) { $savedProxy[$name] = [Environment]::GetEnvironmentVariable($name, 'Process'); [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
