@@ -98,7 +98,11 @@ jobs:
           if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
           $serverOut = Join-Path $smokeDir 'http.stdout.log'
           $serverErr = Join-Path $smokeDir 'http.stderr.log'
-          $server = Start-Process -FilePath python -ArgumentList @('scripts/mpv_smoke_server.py','--file',$sample,'--bind','127.0.0.1','--port','8765') -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverOut -RedirectStandardError $serverErr
+          $serverScript = (Resolve-Path 'scripts/mpv_smoke_server.py').Path
+          $serverJob = Start-Job -ArgumentList $serverScript,$sample,$serverOut,$serverErr -ScriptBlock {
+            param($scriptPath,$filePath,$stdoutPath,$stderrPath)
+            & python $scriptPath --file $filePath --bind 127.0.0.1 --port 8765 *> $stdoutPath
+          }
           $proxyNames = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy')
           $savedProxy = @{}
           foreach ($name in $proxyNames) { $savedProxy[$name] = [Environment]::GetEnvironmentVariable($name, 'Process'); [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
@@ -109,7 +113,7 @@ jobs:
           try {
             $ready = $false
             for ($i = 0; $i -lt 20; $i++) {
-              if ($server.HasExited) { throw "Local HTTP server exited early: $(Get-Content $serverErr -Raw)" }
+              if ($serverJob.State -ne 'Running' -and $serverJob.State -ne 'NotStarted') { throw "Local HTTP server job exited early ($($serverJob.State)): $(Get-Content $serverOut -Raw) $(Get-Content $serverErr -Raw)" }
               if (Test-NetConnection -ComputerName 127.0.0.1 -Port 8765 -InformationLevel Quiet) { $ready = $true; break }
               Start-Sleep -Seconds 1
             }
@@ -118,7 +122,7 @@ jobs:
             if ($probe.StatusCode -ne 200) { throw "Local HTTP HEAD returned $($probe.StatusCode)" }
             $rangeProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/sample.mov' -Method Get -Headers @{ Range = 'bytes=0-1' } -UseBasicParsing
             if ($rangeProbe.StatusCode -ne 206) { throw "Local HTTP Range returned $($rangeProbe.StatusCode), expected 206" }
-            if ($server.HasExited) { throw "Local HTTP server exited after probes: $(Get-Content $serverErr -Raw)" }
+            if ($serverJob.State -ne 'Running') { throw "Local HTTP server job exited after probes ($($serverJob.State)): $(Get-Content $serverOut -Raw) $(Get-Content $serverErr -Raw)" }
             & $mpv --no-config --ytdl=no --http-proxy= --msg-level=curl=trace --vo=null --ao=null --frames=1 --log-file=$log 'http://127.0.0.1:8765/sample.mov'
             if ($LASTEXITCODE -ne 0) { throw "mpv loopback decode failed: $LASTEXITCODE" }
             $text = Get-Content $log -Raw
@@ -134,7 +138,7 @@ jobs:
             if (Test-Path $log) { Get-Content $log -Raw }
             throw
           } finally {
-            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+            if ($serverJob) { Stop-Job $serverJob -ErrorAction SilentlyContinue; Remove-Job $serverJob -Force -ErrorAction SilentlyContinue }
             foreach ($name in $proxyNames) { [Environment]::SetEnvironmentVariable($name, $savedProxy[$name], 'Process') }
           }
       - name: Build and bundle JVM bridge with compact JRE 21
