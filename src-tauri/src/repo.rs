@@ -29,7 +29,7 @@
 //! real bug: `App.tsx` filters on `installedPath`, so a fully populated
 //! plugins/ directory produced an empty search list.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -359,7 +359,40 @@ async fn json_or_diagnose<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn resolve_repo(
+const MEGAREPO_REPO_URL: &str =
+    "https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json";
+const MEGAREPO_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/recloudstream/cs-repos/master/repos-db.json";
+
+fn absolute_reference(base: &str, reference: &str) -> Result<String, String> {
+    if reqwest::Url::parse(reference).is_ok() {
+        return Ok(reference.to_string());
+    }
+    reqwest::Url::parse(base)
+        .and_then(|url| url.join(reference))
+        .map(|url| url.to_string())
+        .map_err(|error| format!("URL relative invalide « {reference} » depuis {base}: {error}"))
+}
+
+fn repository_index_urls(index: &serde_json::Value) -> Vec<String> {
+    let entries = index.as_array()
+        .or_else(|| index.get("repos").and_then(serde_json::Value::as_array));
+    let Some(entries) = entries else { return Vec::new() };
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    for entry in entries {
+        let candidate = entry.as_str()
+            .or_else(|| entry.get("url").and_then(serde_json::Value::as_str));
+        let Some(url) = candidate.map(str::trim).filter(|url| !url.is_empty()) else { continue };
+        if !url.starts_with("https://") && !url.starts_with("http://") { continue; }
+        if url == MEGAREPO_REPO_URL || !seen.insert(url.to_string()) { continue; }
+        urls.push(url.to_string());
+    }
+    urls.sort();
+    urls
+}
+
+async fn resolve_repo_manifest(
     client: &reqwest::Client,
     repo_url: &str,
     languages: &[String],
@@ -378,7 +411,15 @@ async fn resolve_repo(
 
     let mut out = Vec::new();
     let mut list_errors = Vec::new();
-    for list_url in manifest.plugin_lists {
+    for listed_url in manifest.plugin_lists {
+        let list_url = match absolute_reference(repo_url, &listed_url) {
+            Ok(url) => url,
+            Err(error) => {
+                list_errors.push(error.clone());
+                log::warn!("pluginLists ignorée dans {repo_url}: {error}");
+                continue;
+            }
+        };
         let plugins: Vec<PluginDescriptor> = match get_with_retries(client, &list_url, 3).await {
             Ok(resp) => match json_or_diagnose(resp, "plugins.json", &list_url).await {
                 Ok(parsed) => parsed,
@@ -396,6 +437,13 @@ async fn resolve_repo(
         };
         for mut plugin in plugins {
             if plugin_matches(&plugin, languages, types) {
+                match absolute_reference(&list_url, &plugin.url) {
+                    Ok(url) => plugin.url = url,
+                    Err(error) => {
+                        log::warn!("URL plugin invalide dans {list_url}: {error}");
+                        continue;
+                    }
+                }
                 plugin.repository = list_url.clone();
                 plugin.repo_url = Some(repo_url.to_string());
                 out.push(plugin);
@@ -409,6 +457,111 @@ async fn resolve_repo(
         ));
     }
     Ok(out)
+}
+
+/// MegaRepo is a special CloudStream plugin that dynamically exposes other
+/// repositories. Native Netfly resolves the public repository index directly,
+/// rather than relying on CloudStream's in-process RepositoryManager API.
+async fn resolve_megarepo(
+    client: &reqwest::Client,
+    repo_url: &str,
+    languages: &[String],
+    types: &[MediaKind],
+) -> Result<Vec<PluginDescriptor>, String> {
+    let index: serde_json::Value = json_or_diagnose(
+        get_with_retries(client, MEGAREPO_INDEX_URL, 3).await?,
+        "repos-db.json",
+        MEGAREPO_INDEX_URL,
+    ).await?;
+    let child_urls = repository_index_urls(&index);
+    if child_urls.is_empty() {
+        return Err(format!("MegaRepo: aucun dépôt HTTP(S) trouvé dans {MEGAREPO_INDEX_URL}"));
+    }
+
+    // The index can contain dozens of repositories. Keep network fan-out
+    // bounded, preserve deterministic first-repository ownership, and retain
+    // partial successes when an upstream repository is stale or unavailable.
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (position, child_url) in child_urls.iter().cloned().enumerate() {
+        let client = client.clone();
+        let languages = languages.to_vec();
+        let types = types.to_vec();
+        let semaphore = semaphore.clone();
+        tasks.spawn(async move {
+            let permit = semaphore.acquire_owned().await;
+            if permit.is_err() {
+                return (position, child_url.clone(), Err("sémaphore fermé".to_string()));
+            }
+            let result = resolve_repo_manifest(&client, &child_url, &languages, &types).await;
+            (position, child_url, result)
+        });
+    }
+
+    let mut completed = BTreeMap::new();
+    while let Some(result) = tasks.join_next().await {
+        match result {
+            Ok((position, url, resolved)) => { completed.insert(position, (url, resolved)); }
+            Err(error) => log::warn!("MegaRepo: tâche de dépôt interrompue: {error}"),
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen_urls = HashSet::new();
+    let mut seen_names: HashMap<String, String> = HashMap::new();
+    let mut failed = Vec::new();
+    for (_, (child_url, result)) in completed {
+        match result {
+            Ok(plugins) => {
+                for mut plugin in plugins {
+                    if !seen_urls.insert(plugin.url.clone()) { continue; }
+                    if let Some(existing_url) = seen_names.get(&plugin.name) {
+                        if existing_url != &plugin.url {
+                            log::warn!(
+                                "MegaRepo: conflit de nom « {} » entre {} et {}; premier dépôt conservé",
+                                plugin.name, existing_url, plugin.url
+                            );
+                        }
+                        continue;
+                    }
+                    seen_names.insert(plugin.name.clone(), plugin.url.clone());
+                    // Keep the parent MegaRepo URL as the ownership key so
+                    // disabling/removing MegaRepo removes all its child plugins.
+                    plugin.repo_url = Some(repo_url.to_string());
+                    out.push(plugin);
+                }
+            }
+            Err(error) => {
+                failed.push(format!("{child_url}: {error}"));
+                log::warn!("MegaRepo: dépôt enfant ignoré: {child_url}: {error}");
+            }
+        }
+    }
+    if out.is_empty() {
+        let preview = failed.iter().take(4).cloned().collect::<Vec<_>>().join("; ");
+        return Err(format!(
+            "MegaRepo: aucun plugin récupéré depuis {} dépôts indexés; erreurs: {}",
+            child_urls.len(), preview
+        ));
+    }
+    log::info!(
+        "MegaRepo: {} dépôt(s) indexé(s), {} plugin(s) uniques, {} dépôt(s) en échec",
+        child_urls.len(), out.len(), failed.len()
+    );
+    Ok(out)
+}
+
+async fn resolve_repo(
+    client: &reqwest::Client,
+    repo_url: &str,
+    languages: &[String],
+    types: &[MediaKind],
+) -> Result<Vec<PluginDescriptor>, String> {
+    if repo_url.trim_end_matches('/') == MEGAREPO_REPO_URL.trim_end_matches('/') {
+        resolve_megarepo(client, repo_url, languages, types).await
+    } else {
+        resolve_repo_manifest(client, repo_url, languages, types).await
+    }
 }
 
 /// Cached wrapper around `resolve_repo`. A repository manifest barely changes,
@@ -786,6 +939,29 @@ mod plugin_filter_tests {
             installed_path: None,
             repo_url: None,
         }
+    }
+
+    #[test]
+    fn megarepo_index_accepts_string_and_object_entries_and_deduplicates() {
+        let index = serde_json::json!([
+            "https://example.com/a/repo.json",
+            {"url":"https://example.com/b/repo.json","verified":true},
+            "https://example.com/a/repo.json",
+            "https://raw.githubusercontent.com/self-similarity/MegaRepo/builds/repo.json",
+            {"name":"missing-url"}
+        ]);
+        let urls = super::repository_index_urls(&index);
+        assert_eq!(urls.len(), 2);
+        assert!(urls.contains(&"https://example.com/a/repo.json".to_string()));
+        assert!(urls.contains(&"https://example.com/b/repo.json".to_string()));
+    }
+
+    #[test]
+    fn relative_repository_references_are_resolved() {
+        assert_eq!(
+            super::absolute_reference("https://example.com/repos/repo.json", "../plugins.json").unwrap(),
+            "https://example.com/plugins.json"
+        );
     }
 
     #[test]
