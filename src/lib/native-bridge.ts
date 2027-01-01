@@ -89,7 +89,7 @@ export const nativeBridge = {
     languages = DEFAULT_LANGS,
     types: MediaKind[] = DEFAULT_TYPES,
     force = false
-  ) => invoke<PluginDescriptor[]>("repo_install_all", { repoUrl, languages, types, force }),
+  ) => invoke<PluginDescriptor[]>("repo_install_all", { repoUrl, languages, types, force, selectedNames: null }),
 
   /** Plugins already on disk (manifest-backed), usable with zero network. */
   installedPlugins: () => invoke<PluginDescriptor[]>("repo_installed_plugins"),
