@@ -265,12 +265,21 @@ jobs:
             done
             exit "$FAIL"
           } 2>&1 | tee -a "$LOG"
+      - name: Generate SHA256 manifest for test APKs
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
+        shell: bash
+        run: |
+          : > out/SHA256SUMS.txt
+          for f in out/*.apk; do [ -f "$f" ] && sha256sum "$f" >> out/SHA256SUMS.txt; done
+          cat out/SHA256SUMS.txt
       - name: Upload signed APK as a PR artifact
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: netfly-android-apk-${{ github.run_number }}
-          path: out/*.apk
+          path: |
+            out/*.apk
+            out/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
       - name: Build latest-android.json
