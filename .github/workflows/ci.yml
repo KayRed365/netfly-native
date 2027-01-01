@@ -97,6 +97,10 @@ jobs:
         shell: bash
         working-directory: src-tauri
         run: cargo test -p netfly-torrent-engine --locked -- --nocapture
+      - name: Test native HLS parser (unit)
+        shell: bash
+        working-directory: src-tauri
+        run: cargo test --lib hls_parser_tests --locked -- --nocapture
       - name: Post failing log to PR
         if: failure() && github.event_name == 'pull_request'
         env:
