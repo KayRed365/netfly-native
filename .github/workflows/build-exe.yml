@@ -96,26 +96,36 @@ jobs:
           if ((Get-Item $sample).Length -lt 100000) { throw 'MP4 smoke sample is unexpectedly small' }
           $bytes = [System.IO.File]::ReadAllBytes($sample)
           if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
-          $server = Start-Process -FilePath python -ArgumentList @('-m','http.server','8765','--bind','127.0.0.1','--directory',$smokeDir) -PassThru -WindowStyle Hidden
+          $serverOut = Join-Path $smokeDir 'http.stdout.log'
+          $serverErr = Join-Path $smokeDir 'http.stderr.log'
+          $server = Start-Process -FilePath python -ArgumentList @('-m','http.server','8765','--bind','127.0.0.1','--directory',$smokeDir) -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverOut -RedirectStandardError $serverErr
+          $proxyNames = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy')
+          $savedProxy = @{}
+          foreach ($name in $proxyNames) { $savedProxy[$name] = [Environment]::GetEnvironmentVariable($name, 'Process'); [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+          $env:NO_PROXY = '127.0.0.1,localhost'
+          $env:no_proxy = '127.0.0.1,localhost'
           try {
             $ready = $false
             for ($i = 0; $i -lt 20; $i++) {
+              if ($server.HasExited) { throw "Local HTTP server exited early: $(Get-Content $serverErr -Raw)" }
               if (Test-NetConnection -ComputerName 127.0.0.1 -Port 8765 -InformationLevel Quiet) { $ready = $true; break }
               Start-Sleep -Seconds 1
             }
-            if (-not $ready) { throw 'Local HTTP smoke server did not start' }
+            if (-not $ready) { throw "Local HTTP smoke server did not start: $(Get-Content $serverErr -Raw)" }
             $mpv = Join-Path (Get-Location) 'src-tauri/resources/mpv/mpv.exe'
             $log = Join-Path $smokeDir 'mpv.log'
             $probe = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/sample.mov' -UseBasicParsing
             if ($probe.StatusCode -ne 200) { throw "Local HTTP fixture returned $($probe.StatusCode)" }
+            if ($server.HasExited) { throw "Local HTTP server exited after probe: $(Get-Content $serverErr -Raw)" }
             & $mpv --no-config --ytdl=no --vo=null --ao=null --frames=1 --log-file=$log 'http://127.0.0.1:8765/sample.mov'
             if ($LASTEXITCODE -ne 0) { throw "mpv loopback decode failed: $LASTEXITCODE" }
             $text = Get-Content $log -Raw
-            if ($text -notmatch 'Video:') { throw 'mpv did not report a decoded video stream' }
-            if ($text -notmatch 'VO: \[null\]') { throw 'mpv null video output was not initialized' }
+            if ($text -notmatch 'Video:') { throw "mpv did not report a decoded video stream: $text" }
+            if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
             Write-Host 'PASS: mpv decoded a frame fetched over 127.0.0.1 HTTP (Tears of Steel sample, CC BY 3.0)'
           } finally {
             if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+            foreach ($name in $proxyNames) { [Environment]::SetEnvironmentVariable($name, $savedProxy[$name], 'Process') }
           }
 
       - name: Build and bundle JVM bridge with compact JRE 21
