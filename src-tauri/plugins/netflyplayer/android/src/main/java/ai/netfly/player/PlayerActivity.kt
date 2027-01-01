@@ -160,6 +160,35 @@ class PlayerActivity : AppCompatActivity() {
             .setLoadControl(loadControl)
             .build()
         p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val stateName = when (playbackState) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> "UNKNOWN"
+                }
+                android.util.Log.i(
+                    "NetflyPlayer",
+                    "[torrent] playback_state=$stateName isPlaying=${p.isPlaying} positionMs=${p.currentPosition} bufferedMs=${p.bufferedPosition} urlHost=${Uri.parse(url).host} title=$title"
+                )
+            }
+
+            override fun onIsLoadingChanged(isLoading: Boolean) {
+                android.util.Log.i(
+                    "NetflyPlayer",
+                    "[torrent] loading=$isLoading positionMs=${p.currentPosition} bufferedMs=${p.bufferedPosition} title=$title"
+                )
+            }
+
+            override fun onRenderedFirstFrame() {
+                val format = p.videoFormat
+                android.util.Log.i(
+                    "NetflyPlayer",
+                    "[torrent] first_frame positionMs=${p.currentPosition} mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} title=$title"
+                )
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 val format = p.videoFormat
                 if (format != null) {
@@ -167,14 +196,19 @@ class PlayerActivity : AppCompatActivity() {
                         "NetflyPlayer",
                         "[torrent] video_track title=$title mime=${format.sampleMimeType} codecs=${format.codecs} dimensions=${format.width}x${format.height}"
                     )
+                } else {
+                    android.util.Log.w("NetflyPlayer", "[torrent] video_track_missing title=$title")
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 val format = p.videoFormat
+                val causes = generateSequence(error as Throwable?) { it.cause }
+                    .take(6)
+                    .joinToString(" <- ") { "${it.javaClass.simpleName}:${it.message}" }
                 android.util.Log.e(
                     "NetflyPlayer",
-                    "[torrent] exoplayer_error code=${error.errorCodeName} mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} file=${Uri.parse(url).lastPathSegment} title=$title",
+                    "[torrent] exoplayer_error code=${error.errorCodeName} codeNumber=${error.errorCode} mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} file=${Uri.parse(url).lastPathSegment} causes=$causes title=$title",
                     error
                 )
             }
