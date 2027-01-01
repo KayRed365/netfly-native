@@ -123,7 +123,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "mpv loopback decode failed: $LASTEXITCODE" }
             $text = Get-Content $log -Raw
             if ($text -notmatch 'Video:') { throw "mpv did not report a decoded video stream: $text" }
-            if ($text -notmatch 'VO: \\[null\\]') { throw "mpv null video output was not initialized: $text" }
+            if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
             Write-Host 'PASS: mpv decoded a frame fetched over 127.0.0.1 HTTP (Tears of Steel sample, CC BY 3.0)'
           } catch {
             Write-Host '--- mpv smoke server stdout ---'
