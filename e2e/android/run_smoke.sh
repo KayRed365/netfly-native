@@ -144,11 +144,23 @@ assert len(samples) >= 12, f"écran probablement noir/vide: seulement {len(sampl
 print(f"UI pixels: PASS ({width}x{height}, {len(samples)} couleurs échantillonnées)")
 PY
 
-# Une SyntaxError JavaScript non interceptée rend la PWA inutilisable même si
-# le processus Android reste vivant : elle doit faire échouer le smoke test.
-if grep -Ei 'Uncaught SyntaxError|Uncaught ReferenceError' "$OUT/logcat.txt" >/dev/null 2>&1; then
-  echo "::error::Erreur JavaScript non interceptée détectée dans le WebView."
-  grep -Ei 'Uncaught SyntaxError|Uncaught ReferenceError' "$OUT/logcat.txt" | tail -n 30
+# Ne traiter comme fatales que les erreurs issues des assets applicatifs.
+# Android System WebView 66 émet aussi quelques SyntaxError sur des scripts
+# injectés par Tauri à la racine (File: http://tauri.localhost/), mais l'app
+# continue et son bundle /assets/ s'exécute. Ces messages sont diagnostiques,
+# pas une preuve d'échec du bundle PWA.
+APP_JS_ERRORS="$(grep -Ei 'Uncaught SyntaxError|Uncaught ReferenceError' "$OUT/logcat.txt" | grep -E 'File: .*\/assets\/' || true)"
+if [ -n "$APP_JS_ERRORS" ]; then
+  echo "::error::Erreur JavaScript non interceptée dans un asset applicatif."
+  printf '%s\n' "$APP_JS_ERRORS" | tail -n 30
+  exit 1
+fi
+if grep -F 'globalThis is not defined' "$OUT/logcat.txt" >/dev/null 2>&1; then
+  echo "::error::Polyfill globalThis absent dans Android WebView."
+  exit 1
+fi
+if ! grep -E 'File: .*\/assets\/index-[^ ]+\.js.*\[netfly-native\]' "$OUT/logcat.txt" >/dev/null 2>&1; then
+  echo "::error::Le bundle PWA n'a pas exécuté le bootstrap Netfly attendu."
   exit 1
 fi
 
