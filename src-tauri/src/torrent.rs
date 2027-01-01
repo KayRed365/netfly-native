@@ -48,7 +48,14 @@ pub async fn torrent_add(
 ) -> Result<eng::TorrentLaunch, String> {
     let data_dir = app.path().app_data_dir().map_err(|e| format!("app data dir: {e}"))?;
     let engine = ensure(&app, &state).await?;
-    engine.add_download(&data_dir, &source, file_indices).await
+    match engine.add_download(&data_dir, &source, file_indices).await {
+        Ok(result) => Ok(result),
+        Err(reason) => {
+            let source_hint: String = source.chars().take(120).collect();
+            log::warn!("[torrent] torrent_add error reason={} magnet={}", reason, source_hint);
+            Err(reason)
+        }
+    }
 }
 
 /// L1.2/L1.3 — préparation d'une lecture PLAY : add paused, matching STRICT
