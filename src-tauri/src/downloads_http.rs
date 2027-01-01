@@ -967,4 +967,77 @@ mod hls_parser_tests {
         let bytes = fetch_segment(&client, url, Some((2, 4))).await.unwrap();
         assert_eq!(bytes, b"cde");
     }
+    #[tokio::test]
+    async fn assembles_complete_fmp4_from_map_and_consecutive_byteranges() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let playlist = "#EXTM3U\\n#EXT-X-VERSION:7\\n#EXT-X-MAP:URI=\\\"init.mp4\\\"\\n#EXTINF:4.0,\\n#EXT-X-BYTERANGE:3@2\\nblob.m4s\\n#EXTINF:4.0,\\n#EXT-X-BYTERANGE:3\\nblob.m4s\\n#EXT-X-ENDLIST\\n".to_string();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 { break; }
+                    request.extend_from_slice(&chunk[..n]);
+                    if request.windows(4).any(|w| w == b"\\r\\n\\r\\n") { break; }
+                }
+                let request_text = String::from_utf8_lossy(&request);
+                let first_line = request_text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let (status, body) = match target {
+                    "/index.m3u8" => ("200 OK", playlist.as_bytes().to_vec()),
+                    "/init.mp4" => ("200 OK", b"INIT".to_vec()),
+                    "/blob.m4s" => {
+                        let range = request_text.lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string()))
+                            .expect("segment request must include Range");
+                        let body = match range.as_str() {
+                            "bytes=2-4" => b"ABC".to_vec(),
+                            "bytes=5-7" => b"DEF".to_vec(),
+                            other => panic!("unexpected Range header: {other}"),
+                        };
+                        ("206 Partial Content", body)
+                    }
+                    other => panic!("unexpected fixture path: {other}"),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.write_all(&body).await.unwrap();
+            }
+        });
+
+        let url = format!("http://{addr}/index.m3u8");
+        let path = std::env::temp_dir().join(format!(
+            "netfly-fmp4-integration-{}.mp4",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let reg: Registry = Arc::new(AsyncMutex::new(HashMap::new()));
+        let key = "fmp4-integration-test".to_string();
+        reg.lock().await.insert(key.clone(), HttpDownloadStatus {
+            name: key.clone(), downloaded_bytes: 0, total_bytes: 0,
+            done: false, paused: false, error: None,
+        });
+        let ctl = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let outcome = run_hls_download_resumed(url, path.clone(), reg, ctl, key, 0).await;
+        assert!(matches!(outcome, Outcome::Completed { .. }), "HLS integration failed: {}", match outcome {
+            Outcome::Failed { error, .. } => error,
+            Outcome::Paused { .. } => "unexpected pause".into(),
+            Outcome::Completed { .. } => "unexpected completed state".into(),
+        });
+        server.await.unwrap();
+        let assembled = tokio::fs::read(&path).await.unwrap();
+        assert_eq!(assembled, b"INITABCDEF");
+        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("mp4"));
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
 }
