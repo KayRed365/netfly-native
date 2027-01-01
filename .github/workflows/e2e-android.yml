@@ -59,6 +59,25 @@ jobs:
           set -o pipefail
           npm install --no-audit --no-fund 2>&1 | tail -n 5 | tee -a "$LOG"
           npm run build 2>&1 | tail -n 5 | tee -a "$LOG"
+      - name: Checkout PWA Android 9 compatibility branch
+        uses: actions/checkout@v4
+        with:
+          repository: KayRed365/netfly-pwa
+          ref: fix/android-9-webview-compat-2027-01-01
+          path: pwa-src
+      - name: Build and embed the exact Chrome 66 PWA
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd pwa-src
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+          cd ..
+          rm -rf dist
+          mkdir -p dist
+          cp -a pwa-src/dist/. dist/
+          test -s dist/index.html
+          echo "Embedded PWA bundle: $(find dist/assets -type f | wc -l) assets"
       - name: Icônes (offline, scripts/make_icon.py)
         shell: bash
         run: |
@@ -201,7 +220,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
-          NETFLY_PWA_URL: https://deploy-preview-107--netflystreaming517.netlify.app
+          NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
         with:
           api-level: 28
           arch: x86_64
