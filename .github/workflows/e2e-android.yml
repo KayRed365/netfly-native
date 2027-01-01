@@ -3,7 +3,7 @@ name: e2e-android
 on:
   pull_request:
   push:
-    branches: [ main ]
+    branches: [ main, 'fix/**' ]
   workflow_dispatch:
 
 concurrency:
