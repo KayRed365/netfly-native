@@ -11,7 +11,9 @@
   "remote": {
     "urls": [
       "https://netfly.netflyapp.workers.dev/*",
-      "https://netfly.netflyapp.workers.dev"
+      "https://netfly.netflyapp.workers.dev",
+      "https://deploy-preview-108--netflystreaming517.netlify.app/*",
+      "https://deploy-preview-108--netflystreaming517.netlify.app"
     ]
   },
   "permissions": [
