@@ -35,6 +35,7 @@ class Cs3LoadLinksArgs {
     var className: String? = null
     var provider: String? = null
     lateinit var data: String
+    var timeoutMs: Long = 60_000
 }
 
 @InvokeArg
@@ -132,7 +133,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     fun cs3LoadLinks(invoke: Invoke) {
         val args = invoke.parseArgs(Cs3LoadLinksArgs::class.java)
         runCs3(invoke) {
-            Cs3Host.loadLinks(activity, args.pluginPath, args.className, args.provider, args.data)
+            Cs3Host.loadLinks(activity, args.pluginPath, args.className, args.provider, args.data, args.timeoutMs)
         }
     }
 
