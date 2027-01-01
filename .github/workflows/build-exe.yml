@@ -130,7 +130,7 @@ jobs:
             $mpvProcess = Start-Process -FilePath $mpv -ArgumentList $mpvArgs -Wait -PassThru -WindowStyle Hidden
             if ($mpvProcess.ExitCode -ne 0) { throw "mpv decoder smoke exit code: $($mpvProcess.ExitCode)" }
             $text = Get-Content $log -Raw
-            if ($text -notmatch 'Video\\s+--vid') { throw "mpv did not report a decoded video stream: $text" }
+            if ($text -notmatch 'Video\s+--vid') { throw "mpv did not report a decoded video stream: $text" }
             if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
             Write-Host 'PASS: mpv decoded one frame from the H.264 sample; local HTTP server independently returned correct HEAD 200 and Range 206 responses'
           } catch {
