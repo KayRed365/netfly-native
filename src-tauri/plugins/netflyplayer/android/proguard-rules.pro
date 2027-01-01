@@ -1,6 +1,15 @@
 # media3 reflects on renderer/extractor classes; R8 full mode strips them.
 -keep class androidx.media3.** { *; }
 -keep class ai.netfly.player.** { *; }
+
+# CloudStream .cs3 plugins are loaded through DexClassLoader and reflection.
+# R8 cannot see their runtime references from plugin dex files, so without
+# explicit keep rules it strips the app-side Plugin mock and library-android
+# APIHolder/BasePlugin classes. On Android 9 this produced:
+# ClassNotFoundException: com.lagradost.cloudstream3.plugins.Plugin
+# and every CS3 search returned ok=false (observed on a physical SM-G950F).
+-keep class com.lagradost.cloudstream3.** { *; }
+-keep interface com.lagradost.cloudstream3.** { *; }
 -dontwarn androidx.media3.**
 
 # CloudStream library-android embarque Mozilla Rhino (moteur JS des plugins
