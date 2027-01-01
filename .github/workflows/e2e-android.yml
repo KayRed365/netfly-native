@@ -78,6 +78,7 @@ jobs:
           cp -a pwa-src/dist/. dist/
           test -s dist/index.html
           echo "Embedded PWA bundle: $(find dist/assets -type f | wc -l) assets"
+          echo "PWA ES2015 compatibility source: d063026e729762ca712eeea75d04b24b20ab35fa"
       - name: Icônes (offline, scripts/make_icon.py)
         shell: bash
         run: |
