@@ -269,7 +269,7 @@ jobs:
             fi
             echo "OK: installer embeds the JVM runtime."
             7z l "$MSI" > /tmp/netfly-msi-files.txt
-            if ! grep -Eiq 'resources[\\\\/]+mpv[\\\\/]+mpv\\.exe' /tmp/netfly-msi-files.txt; then
+            if ! grep -Eiq 'resources[/\\]+mpv[/\\]+mpv[.]exe' /tmp/netfly-msi-files.txt; then
               echo "FAIL: bundled mpv.exe is missing from the MSI resources."
               grep -Ei 'mpv|resources' /tmp/netfly-msi-files.txt | tail -40 || true
               exit 1
