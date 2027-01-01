@@ -515,8 +515,6 @@ pub async fn download_resume(
 /* segment, pause/reprise par segments (download_pause/download_resume). */
 /* ------------------------------------------------------------------ */
 
-fn playlist_uses_fmp4_hint(url: &str) -> bool { url.to_ascii_lowercase().contains(".m4s") || url.to_ascii_lowercase().contains("fmp4") }
-
 fn hls_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
@@ -586,7 +584,7 @@ fn parse_hls_range(value: &str, previous_end: Option<u64>) -> Option<(u64, u64)>
         .unwrap_or((value.trim(), None));
     let length = length.parse::<u64>().ok()?;
     if length == 0 { return None; }
-    let start = offset.or(previous_end.map(|v| v + 1)).unwrap_or(0);
+    let start = match offset { Some(v) => v, None => previous_end?.checked_add(1)? };
     Some((start, start.checked_add(length - 1)?))
 }
 
@@ -716,11 +714,16 @@ pub async fn download_hls_start(
     let dir = data_dir.join("Downloads");
     tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("mkdir downloads: {e}"))?;
 
-    // Extension honnête : un HLS segmenté concaténé est un flux TS brut.
+    // Détecter le conteneur depuis la playlist média, pas depuis l'URL.
+    let client = hls_client()?;
+    let parsed = reqwest::Url::parse(&url).map_err(|e| format!("URL HLS invalide: {e}"))?;
+    let (_, playlist) = hls_media_playlist(&client, parsed).await?;
+    hls_encryption_check(&playlist)?;
+    let (init_uri, _) = hls_parse_media(&playlist);
+    let extension = if init_uri.is_some() { "mp4" } else { "ts" };
     let file_name = sanitize_name(&name, &url);
     let mut stem = file_name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(file_name.clone());
     if stem.is_empty() { stem = "telechargement".into(); }
-    let extension = if playlist_uses_fmp4_hint(&url) { "mp4" } else { "ts" };
     let mut path: PathBuf = dir.join(format!("{stem}.{extension}"));
     let mut i = 2u32;
     while path.exists() {
@@ -843,10 +846,10 @@ async fn run_hls_download_resumed(
             result = Outcome::Paused { written, total: est };
             break;
         }
-        let Some(seg) = segments.get(done_segments) else {
+        if done_segments >= segments.len() {
             result = Outcome::Completed { written, total: written };
             break;
-        };
+        }
         let segment = &segments[done_segments];
         let seg_url = match hls_resolve(&media_url, &segment.uri) {
             Some(u) => u,
@@ -891,4 +894,31 @@ async fn run_hls_download_resumed(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod hls_parser_tests {
+    use super::*;
+    #[test]
+    fn parses_explicit_and_implicit_byte_ranges_for_same_resource() {
+        let text = "#EXTM3U\n#EXT-X-BYTERANGE:100@0\nblob.bin\n#EXT-X-BYTERANGE:50\nblob.bin\n";
+        let (_, segments) = hls_parse_media(text);
+        assert_eq!(segments[0].byte_range, Some((0, 99)));
+        assert_eq!(segments[1].byte_range, Some((100, 149)));
+    }
+    #[test]
+    fn implicit_range_without_previous_range_is_not_guessed() {
+        assert_eq!(parse_hls_range("100", None), None);
+    }
+    #[test]
+    fn explicit_range_can_start_at_zero() {
+        assert_eq!(parse_hls_range("16@0", None), Some((0, 15)));
+    }
+    #[test]
+    fn map_uri_identifies_fmp4_playlist() {
+        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nsegment.m4s\n";
+        let (init, segments) = hls_parse_media(text);
+        assert_eq!(init.as_deref(), Some("init.mp4"));
+        assert_eq!(segments[0].uri, "segment.m4s");
+    }
 }
