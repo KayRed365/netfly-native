@@ -570,25 +570,76 @@ async fn hls_media_playlist(client: &reqwest::Client, url: reqwest::Url) -> Resu
     Ok((url, text))
 }
 
-/// D'une playlist média : (URI du segment d'initialisation #EXT-X-MAP si
-/// présent, liste ordonnée des URIs de segments).
-fn hls_parse_media(text: &str) -> (Option<String>, Vec<String>) {
-    let mut init: Option<String> = None;
-    let mut segments: Vec<String> = Vec::new();
+/// D'une playlist média : segment d'initialisation et liste ordonnée des segments.
+#[derive(Clone, Debug)]
+struct HlsInit {
+    uri: String,
+    byte_range: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Debug)]
+struct HlsSegment {
+    uri: String,
+    byte_range: Option<(u64, u64)>, // inclusive start/end
+}
+
+fn parse_hls_range(value: &str, previous_end: Option<u64>) -> Option<(u64, u64)> {
+    let value = value.trim();
+    let (length_text, explicit_start) = if let Some((length, offset)) = value.split_once('@') {
+        (length, Some(offset.trim().parse::<u64>().ok()?))
+    } else {
+        (value, None)
+    };
+    let length = length_text.trim().parse::<u64>().ok()?;
+    if length == 0 { return None; }
+    let start = match explicit_start { Some(v) => v, None => previous_end?.checked_add(1)? };
+    Some((start, start.checked_add(length - 1)?))
+}
+
+fn hls_parse_media(text: &str) -> Result<(Option<HlsInit>, Vec<HlsSegment>), String> {
+    let mut init: Option<HlsInit> = None;
+    let mut segments: Vec<HlsSegment> = Vec::new();
+    let mut pending_range: Option<String> = None;
+    let mut last_end_by_uri: HashMap<String, u64> = HashMap::new();
     for line in text.lines() {
         let line = line.trim();
         if let Some(attrs) = line.strip_prefix("#EXT-X-MAP:") {
             if init.is_none() {
-                init = attrs.split(',').find_map(|kv| {
+                let uri = attrs.split(',').find_map(|kv| {
                     let kv = kv.trim();
                     kv.strip_prefix("URI=\"").and_then(|v| v.strip_suffix('"').map(String::from))
                 });
+                if let Some(uri) = uri {
+                    let range_text = attrs.split(',').find_map(|kv| {
+                        kv.trim().strip_prefix("BYTERANGE=\"").and_then(|v| v.strip_suffix('"'))
+                    });
+                    let byte_range = match range_text {
+                        Some(raw) => Some(parse_hls_range(raw, last_end_by_uri.get(&uri).copied())
+                            .ok_or_else(|| format!("BYTERANGE #EXT-X-MAP invalide: {raw}"))?),
+                        None => None,
+                    };
+                    if let Some((_, end)) = byte_range { last_end_by_uri.insert(uri.clone(), end); }
+                    init = Some(HlsInit { uri, byte_range });
+                } else {
+                    return Err("#EXT-X-MAP sans attribut URI valide".into());
+                }
+            }
+        } else if let Some(value) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+            if pending_range.replace(value.trim().to_string()).is_some() {
+                return Err("directive #EXT-X-BYTERANGE répétée sans URI de segment".into());
             }
         } else if !line.is_empty() && !line.starts_with('#') {
-            segments.push(String::from(line));
+            let range = match pending_range.take() {
+                Some(raw) => Some(parse_hls_range(&raw, last_end_by_uri.get(line).copied())
+                    .ok_or_else(|| format!("BYTERANGE média invalide pour {line}: {raw}"))?),
+                None => None,
+            };
+            if let Some((_, end)) = range { last_end_by_uri.insert(line.to_string(), end); }
+            segments.push(HlsSegment { uri: line.to_string(), byte_range: range });
         }
     }
-    (init, segments)
+    if let Some(raw) = pending_range { return Err(format!("BYTERANGE sans URI de segment: {raw}")); }
+    Ok((init, segments))
 }
 
 /// P5.12 — un flux HLS chiffré (AES-128/SAMPLE-AES) concaténé sans déchiffrement
@@ -630,17 +681,54 @@ async fn fetch_bytes(client: &reqwest::Client, url: reqwest::Url, what: &str) ->
 
 /// P5.12 : 2 essais par segment (les hébergeurs HLS lâchent régulièrement une
 /// requête isolée ; un échec isolé ne doit pas tuer tout le fichier).
-async fn fetch_segment(client: &reqwest::Client, seg_url: reqwest::Url) -> Result<Vec<u8>, String> {
+async fn fetch_segment(
+    client: &reqwest::Client,
+    seg_url: reqwest::Url,
+    byte_range: Option<(u64, u64)>,
+) -> Result<Vec<u8>, String> {
     let mut last = String::new();
     for attempt in 1..=2 {
-        match fetch_bytes(client, seg_url.clone(), "segment").await {
-            Ok(b) => return Ok(b),
-            Err(e) => {
-                last = e;
-                if attempt == 1 {
-                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                }
+        let request = client.get(seg_url.clone()).header("Referer", BFF_REFERER);
+        let response = if let Some((start, end)) = byte_range {
+            request.header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .timeout(std::time::Duration::from_secs(60)).send().await
+        } else {
+            request.timeout(std::time::Duration::from_secs(60)).send().await
+        };
+        let result = match response.and_then(|r| r.error_for_status()) {
+            Ok(resp) => {
+                let status = resp.status();
+                let content_range = resp.headers().get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|value| value.to_str().ok()).map(str::to_string);
+                let body = resp.bytes().await.map_err(|e| e.to_string());
+                body.and_then(|bytes| {
+                    if let Some((start, end)) = byte_range {
+                        let expected = (end - start + 1) as usize;
+                        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+                            let expected_header = format!("bytes {start}-{end}/");
+                            if !content_range.as_deref().is_some_and(|value| value.starts_with(&expected_header)) {
+                                return Err(format!(
+                                    "Content-Range incohérent: reçu {}, attendu {expected_header}<total>",
+                                    content_range.as_deref().unwrap_or("absent")
+                                ));
+                            }
+                            if bytes.len() == expected { Ok(bytes.to_vec()) }
+                            else { Err(format!("BYTERANGE incomplet: {} octets reçus, {expected} attendus", bytes.len())) }
+                        } else if status == reqwest::StatusCode::OK {
+                            let from = usize::try_from(start).map_err(|_| "offset BYTERANGE trop grand".to_string())?;
+                            let to = usize::try_from(end).ok().and_then(|v| v.checked_add(1))
+                                .ok_or_else(|| "fin BYTERANGE trop grande".to_string())?;
+                            if bytes.len() >= to { Ok(bytes[from..to].to_vec()) }
+                            else { Err("serveur a ignoré Range et la ressource est trop courte".into()) }
+                        } else { Err(format!("réponse Range inattendue: {status}")) }
+                    } else { Ok(bytes.to_vec()) }
+                })
             }
+            Err(e) => Err(e.to_string()),
+        };
+        match result {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => { last = e; if attempt == 1 { tokio::time::sleep(std::time::Duration::from_millis(700)).await; } }
         }
     }
     Err(format!("segment échoué après 2 essais: {last}"))
@@ -662,19 +750,25 @@ pub async fn download_hls_start(
     let dir = data_dir.join("Downloads");
     tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("mkdir downloads: {e}"))?;
 
-    // Extension honnête : un HLS segmenté concaténé est un flux TS brut.
+    // Détecter le conteneur depuis la playlist média, pas depuis l'URL.
+    let client = hls_client()?;
+    let parsed = reqwest::Url::parse(&url).map_err(|e| format!("URL HLS invalide: {e}"))?;
+    let (_, playlist) = hls_media_playlist(&client, parsed).await?;
+    hls_encryption_check(&playlist)?;
+    let (init, _) = hls_parse_media(&playlist)?;
+    let extension = if init.is_some() { "mp4" } else { "ts" };
     let file_name = sanitize_name(&name, &url);
     let mut stem = file_name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(file_name.clone());
     if stem.is_empty() { stem = "telechargement".into(); }
-    let mut path: PathBuf = dir.join(format!("{stem}.ts"));
+    let mut path: PathBuf = dir.join(format!("{stem}.{extension}"));
     let mut i = 2u32;
     while path.exists() {
-        path = dir.join(format!("{stem} ({i}).ts"));
+        path = dir.join(format!("{stem} ({i}).{extension}"));
         i += 1;
     }
 
     let status = HttpDownloadStatus {
-        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(format!("{stem}.ts")),
+        name: path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(format!("{stem}.{extension}")),
         downloaded_bytes: 0,
         total_bytes: 0,
         done: false,
@@ -726,7 +820,10 @@ async fn run_hls_download_resumed(
     if let Err(e) = hls_encryption_check(&playlist) {
         return Outcome::Failed { written: 0, error: e };
     }
-    let (init_uri, segments) = hls_parse_media(&playlist);
+    let (init, segments) = match hls_parse_media(&playlist) {
+        Ok(parsed) => parsed,
+        Err(e) => return Outcome::Failed { written: 0, error: e },
+    };
     if segments.is_empty() {
         return Outcome::Failed { written: 0, error: "playlist HLS sans segment".into() };
     }
@@ -755,12 +852,12 @@ async fn run_hls_download_resumed(
     // Segment d'initialisation (#EXT-X-MAP, conteneurs fMP4) : écrit UNE fois,
     // tout au début du fichier — sans lui le .ts/fMP4 est illisible.
     if !resuming {
-        if let Some(init) = &init_uri {
-            let init_url = match hls_resolve(&media_url, init) {
+        if let Some(init) = &init {
+            let init_url = match hls_resolve(&media_url, &init.uri) {
                 Some(u) => u,
-                None => return Outcome::Failed { written: 0, error: format!("segment d'initialisation invalide: {init}") },
+                None => return Outcome::Failed { written: 0, error: format!("segment d'initialisation invalide: {}", init.uri) },
             };
-            match fetch_bytes(&client, init_url, "segment d'initialisation").await {
+            match fetch_segment(&client, init_url, init.byte_range).await {
                 Ok(bytes) => {
                     if let Err(e) = file.write_all(&bytes).await {
                         return Outcome::Failed { written: 0, error: format!("écriture init: {e}") };
@@ -788,18 +885,19 @@ async fn run_hls_download_resumed(
             result = Outcome::Paused { written, total: est };
             break;
         }
-        let Some(seg) = segments.get(done_segments) else {
+        if done_segments >= segments.len() {
             result = Outcome::Completed { written, total: written };
             break;
-        };
-        let seg_url = match hls_resolve(&media_url, seg) {
+        }
+        let segment = &segments[done_segments];
+        let seg_url = match hls_resolve(&media_url, &segment.uri) {
             Some(u) => u,
             None => {
-                result = Outcome::Failed { written, error: format!("segment invalide: {seg}") };
+                result = Outcome::Failed { written, error: format!("segment invalide: {}", segment.uri) };
                 break;
             }
         };
-        let bytes = match fetch_segment(&client, seg_url).await {
+        let bytes = match fetch_segment(&client, seg_url, segment.byte_range).await {
             Ok(b) => b,
             Err(e) => {
                 result = Outcome::Failed { written, error: e };
@@ -835,4 +933,175 @@ async fn run_hls_download_resumed(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod hls_parser_tests {
+    use super::*;
+    #[test]
+    fn parses_explicit_and_implicit_byte_ranges_for_same_resource() {
+        let text = "#EXTM3U\n#EXT-X-BYTERANGE:100@0\nblob.bin\n#EXT-X-BYTERANGE:50\nblob.bin\n";
+        let (_, segments) = hls_parse_media(text).unwrap();
+        assert_eq!(segments[0].byte_range, Some((0, 99)));
+        assert_eq!(segments[1].byte_range, Some((100, 149)));
+    }
+    #[test]
+    fn implicit_range_without_previous_range_is_not_guessed() {
+        assert_eq!(parse_hls_range("100", None), None);
+    }
+    #[test]
+    fn explicit_range_can_start_at_zero() {
+        assert_eq!(parse_hls_range("16@0", None), Some((0, 15)));
+    }
+    #[test]
+    fn malformed_explicit_offset_is_not_treated_as_implicit() {
+        assert_eq!(parse_hls_range("16@bad", Some(99)), None);
+    }
+    #[test]
+    fn map_uri_identifies_fmp4_playlist() {
+        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nsegment.m4s\n";
+        let (init, segments) = hls_parse_media(text).unwrap();
+        assert_eq!(init.as_ref().map(|v| v.uri.as_str()), Some("init.mp4"));
+        assert_eq!(segments[0].uri, "segment.m4s");
+    }
+    async fn range_fixture_response(status: &str, body: &str) -> reqwest::Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        let body = body.as_bytes().to_vec();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..n]);
+            assert!(request.to_ascii_lowercase().contains("range: bytes=2-4"), "missing Range header: {request}");
+            let content_range = if status.starts_with("206") {
+                "Content-Range: bytes 2-4/8\r\n"
+            } else { "" };
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        reqwest::Url::parse(&format!("http://{addr}/blob.bin")).unwrap()
+    }
+
+
+    #[test]
+    fn parses_map_byterange_and_rejects_malformed_media_range() {
+        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"shared.mp4\",BYTERANGE=\"4@0\"\n#EXT-X-BYTERANGE:3@4\nshared.mp4\n";
+        let (init, segments) = hls_parse_media(text).unwrap();
+        assert_eq!(init.unwrap().byte_range, Some((0, 3)));
+        assert_eq!(segments[0].byte_range, Some((4, 6)));
+        let malformed = "#EXTM3U\n#EXT-X-BYTERANGE:3@bad\nshared.mp4\n";
+        assert!(hls_parse_media(malformed).is_err());
+    }
+
+    #[tokio::test]
+    async fn fetch_segment_uses_and_validates_http_206_range() {
+        let url = range_fixture_response("206 Partial Content", "cde").await;
+        let client = reqwest::Client::new();
+        let bytes = fetch_segment(&client, url, Some((2, 4))).await.unwrap();
+        assert_eq!(bytes, b"cde");
+    }
+
+    #[tokio::test]
+    async fn fetch_segment_slices_full_body_when_server_ignores_range() {
+        let url = range_fixture_response("200 OK", "abcdefgh").await;
+        let client = reqwest::Client::new();
+        let bytes = fetch_segment(&client, url, Some((2, 4))).await.unwrap();
+        assert_eq!(bytes, b"cde");
+    }
+    #[tokio::test]
+    async fn assembles_complete_fmp4_from_map_and_consecutive_byteranges() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let playlist = r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MAP:URI="shared.mp4",BYTERANGE="4@0"
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:3@4
+shared.mp4
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:3
+shared.mp4
+#EXT-X-ENDLIST
+"#.to_string();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 { break; }
+                    request.extend_from_slice(&chunk[..n]);
+                    if request.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                }
+                let request_text = String::from_utf8_lossy(&request);
+                let first_line = request_text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let (status, body) = match target {
+                    "/index.m3u8" => ("200 OK", playlist.as_bytes().to_vec()),
+                    "/shared.mp4" => {
+                        let range = request_text.lines()
+                            .find_map(|line| line.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string()))
+                            .expect("init and media requests must include Range");
+                        let body = match range.as_str() {
+                            "bytes=0-3" => b"INIT".to_vec(),
+                            "bytes=4-6" => b"ABC".to_vec(),
+                            "bytes=7-9" => b"DEF".to_vec(),
+                            other => panic!("unexpected Range header: {other}"),
+                        };
+                        ("206 Partial Content", body)
+                    }
+                    other => panic!("unexpected fixture path: {other}"),
+                };
+                let content_range = if target == "/shared.mp4" {
+                    let range = request_text.lines()
+                        .find_map(|line| line.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string()))
+                        .expect("range header must be present");
+                    let bounds = range.strip_prefix("bytes=").expect("valid Range header");
+                    format!("Content-Range: bytes {bounds}/10\r\n")
+                } else { String::new() };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\n{content_range}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.write_all(&body).await.unwrap();
+            }
+        });
+
+        let url = format!("http://{addr}/index.m3u8");
+        let path = std::env::temp_dir().join(format!(
+            "netfly-fmp4-integration-{}.mp4",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let reg: Registry = Arc::new(AsyncMutex::new(HashMap::new()));
+        let key = "fmp4-integration-test".to_string();
+        reg.lock().await.insert(key.clone(), HttpDownloadStatus {
+            name: key.clone(), downloaded_bytes: 0, total_bytes: 0,
+            done: false, paused: false, error: None,
+        });
+        let ctl = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let outcome = run_hls_download_resumed(url, path.clone(), reg, ctl, key, 0).await;
+        if let Outcome::Failed { error, .. } = &outcome {
+            panic!("HLS integration failed: {error}");
+        }
+        assert!(matches!(&outcome, Outcome::Completed { .. }), "HLS integration unexpectedly paused");
+        server.await.unwrap();
+        let assembled = tokio::fs::read(&path).await.unwrap();
+        assert_eq!(assembled, b"INITABCDEF");
+        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("mp4"));
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
 }

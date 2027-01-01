@@ -72,7 +72,7 @@ AGP_VER = '9.6.0-alpha05'
 
 LIB_GROUP = 'com.github.recloudstream.cloudstream'
 LIB_ART = 'library-android'
-LIB_VER = 'master-5024ace292-1'
+LIB_VER = '5024ace292'
 
 # Kotlin : toutes les formes de déclaration du plugin rencontrées dans le
 # template Tauri et les modules générés.
