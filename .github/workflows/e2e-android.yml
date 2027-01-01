@@ -143,7 +143,7 @@ jobs:
           # Android disponible » recouvre l'écran dès le lancement et masque
           # le ToS que la spec attend. On aligne la version du debug sur celle
           # du manifest R2 : un appareil à jour n'affiche PAS de mise à jour.
-          R2_MANIFEST="https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev/latest-android.json"
+          R2_MANIFEST="https://pub-5bcca5c879a14a0ab62baf6876cf9693.r2.dev/latest-android.json"
           RELV="$(curl -sf --max-time 20 "$R2_MANIFEST" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{console.log('')}})")"
           if [ -n "$RELV" ]; then
             echo "version release courante : $RELV — alignement du debug APK"
