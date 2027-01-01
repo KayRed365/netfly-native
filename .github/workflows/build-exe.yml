@@ -93,7 +93,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
           $sample = Join-Path $smokeDir 'sample.mp4'
           Invoke-WebRequest -Uri 'https://filesamples.com/samples/video/mp4/sample_640x360.mp4' -OutFile $sample
-          $expected = 'f4e5b12b8d4e8c6d6d5e6e1d3fcb8a0f5e' # size/signature are checked below; upstream file may be re-encoded
           if ((Get-Item $sample).Length -lt 100000) { throw 'MP4 smoke sample is unexpectedly small' }
           $bytes = [System.IO.File]::ReadAllBytes($sample)
           if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
