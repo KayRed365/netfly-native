@@ -11,7 +11,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -22,6 +22,12 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.ui.PlayerView
+import okhttp3.OkHttpClient
+import java.io.IOException
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 
 /**
  * Full-screen player.
@@ -77,9 +83,26 @@ class PlayerActivity : AppCompatActivity() {
         // The torrent stream server is plain local HTTP and answers Range
         // requests; allow cross-protocol redirects so a host that bounces to
         // https still resolves.
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+        val systemProxySelector = ProxySelector.getDefault()
+        val loopbackAwareProxySelector = object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> {
+                val host = uri.host?.lowercase()
+                if (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+                    return listOf(Proxy.NO_PROXY)
+                }
+                return systemProxySelector?.select(uri) ?: listOf(Proxy.NO_PROXY)
+            }
+
+            override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) {
+                systemProxySelector?.connectFailed(uri, sa, ioe)
+            }
+        }
+        val httpClient = OkHttpClient.Builder()
+            .proxySelector(loopbackAwareProxySelector)
+            .build()
+        val http = OkHttpDataSource.Factory(httpClient)
             .setUserAgent("Netfly/1.0 (Android)")
+        android.util.Log.i("NetflyPlayer", "loopback Proxy.NO_PROXY enabled for 127.0.0.1/localhost")
         val factory = DefaultMediaSourceFactory(http)
 
         var video: MediaSource = factory.createMediaSource(MediaItem.fromUri(Uri.parse(url)))
