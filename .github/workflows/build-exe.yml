@@ -91,8 +91,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mpv-loopback-smoke'
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
-          $sample = Join-Path $smokeDir 'sample.mp4'
-          Invoke-WebRequest -Uri 'https://filesamples.com/samples/video/mp4/sample_640x360.mp4' -OutFile $sample
+          $sample = Join-Path $smokeDir 'sample.mov'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/sitkevij/test-media/master/media/tos-6705k-h264-yuv420p-1920x800-24fps-mp3-44100s.mov' -OutFile $sample
           if ((Get-Item $sample).Length -lt 100000) { throw 'MP4 smoke sample is unexpectedly small' }
           $bytes = [System.IO.File]::ReadAllBytes($sample)
           if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
@@ -111,7 +111,7 @@ jobs:
             $text = Get-Content $log -Raw
             if ($text -notmatch 'Video:') { throw 'mpv did not report a decoded video stream' }
             if ($text -notmatch 'VO: \[null\]') { throw 'mpv null video output was not initialized' }
-            Write-Host 'PASS: mpv decoded a frame fetched over 127.0.0.1 HTTP'
+            Write-Host 'PASS: mpv decoded a frame fetched over 127.0.0.1 HTTP (Tears of Steel sample, CC BY 3.0)'
           } finally {
             if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
           }
