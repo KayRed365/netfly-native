@@ -85,7 +85,11 @@ if grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal.*ai\.netfly\.a
   exit 1
 fi
 
-timeout --kill-after=5s 20s adb exec-out screencap -p > "$OUT/final-screen.png" 2>/dev/null || true
+# Android 9/emulator: shell screencap + adb pull is more reliable than exec-out
+# for binary PNG streams on some adb/emulator combinations.
+adb_timeout 20 shell screencap -p /sdcard/netfly-e2e-screen.png >/dev/null 2>&1 || true
+timeout --kill-after=5s 20s adb pull /sdcard/netfly-e2e-screen.png "$OUT/final-screen.png" >/dev/null 2>&1 || true
+adb_timeout 10 shell rm -f /sdcard/netfly-e2e-screen.png >/dev/null 2>&1 || true
 
 # Une capture présente mais noire ne constitue PAS une preuve d'interface.
 # Décode le PNG avec la bibliothèque standard et vérifie une vraie variation
@@ -94,7 +98,7 @@ python3 - "$OUT/final-screen.png" <<'PY'
 import struct, sys, zlib
 path = sys.argv[1]
 raw = open(path, "rb").read()
-assert raw[:8] == b"\\x89PNG\\r\\n\\x1a\\n", "capture absente ou PNG invalide"
+assert raw[:8] == b"\x89PNG\r\n\x1a\n", "capture absente ou PNG invalide"
 pos, chunks = 8, []
 while pos < len(raw):
     n = struct.unpack(">I", raw[pos:pos+4])[0]
