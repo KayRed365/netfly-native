@@ -8,6 +8,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -76,6 +78,7 @@ class PlayerActivity : AppCompatActivity() {
         view = pv
 
         val url = intent.getStringExtra(EXTRA_URL) ?: run { finish(); return }
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Netfly"
         val audioUrl = intent.getStringExtra(EXTRA_AUDIO_URL)
         val subtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)
         val delayMs = intent.getLongExtra(EXTRA_AUDIO_DELAY, 0L)
@@ -156,6 +159,26 @@ class PlayerActivity : AppCompatActivity() {
         val p = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
             .build()
+        p.addListener(object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val format = p.videoFormat
+                if (format != null) {
+                    android.util.Log.i(
+                        "NetflyPlayer",
+                        "[torrent] video_track title=$title mime=${format.sampleMimeType} codecs=${format.codecs} dimensions=${format.width}x${format.height}"
+                    )
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val format = p.videoFormat
+                android.util.Log.e(
+                    "NetflyPlayer",
+                    "[torrent] exoplayer_error code=${error.errorCodeName} mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} file=${Uri.parse(url).lastPathSegment} title=$title",
+                    error
+                )
+            }
+        })
         p.setMediaSource(source)
         p.prepare()
         p.playWhenReady = true
