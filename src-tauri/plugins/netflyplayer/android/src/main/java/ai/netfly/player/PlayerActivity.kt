@@ -159,6 +159,16 @@ class PlayerActivity : AppCompatActivity() {
         val p = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
             .build()
+        var firstFrameSeen = false
+        val playbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        playbackHandler.postDelayed({
+            if (!firstFrameSeen) {
+                android.util.Log.e(
+                    "NetflyPlayer",
+                    "[torrent] first_frame_timeout state=${p.playbackState} positionMs=${p.currentPosition} bufferedMs=${p.bufferedPosition} isLoading=${p.isLoading} title=$title"
+                )
+            }
+        }, 20_000)
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val stateName = when (playbackState) {
@@ -183,10 +193,21 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onRenderedFirstFrame() {
                 val format = p.videoFormat
-                android.util.Log.i(
-                    "NetflyPlayer",
-                    "[torrent] first_frame positionMs=${p.currentPosition} mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} title=$title"
-                )
+                if (!firstFrameSeen) {
+                    firstFrameSeen = true
+                    val startPosition = p.currentPosition
+                    android.util.Log.i(
+                        "NetflyPlayer",
+                        "[torrent] first_frame positionMs=$startPosition mime=${format?.sampleMimeType} codecs=${format?.codecs} dimensions=${format?.width}x${format?.height} title=$title"
+                    )
+                    playbackHandler.postDelayed({
+                        val endPosition = p.currentPosition
+                        android.util.Log.i(
+                            "NetflyPlayer",
+                            "[torrent] progress_check startMs=$startPosition endMs=$endPosition deltaMs=${endPosition - startPosition} isPlaying=${p.isPlaying} state=${p.playbackState} title=$title"
+                        )
+                    }, 3_000)
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
