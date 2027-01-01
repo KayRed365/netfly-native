@@ -85,6 +85,84 @@ if grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal.*ai\.netfly\.a
   exit 1
 fi
 
-timeout --kill-after=5s 20s adb exec-out screencap -p > "$OUT/final-screen.png" 2>/dev/null || true
-echo "ANDROID APK INSTALL + LAUNCH + STABILITY: PASS"
+# Android 9/emulator: shell screencap + adb pull is more reliable than exec-out
+# for binary PNG streams on some adb/emulator combinations.
+adb_timeout 20 shell screencap -p /sdcard/netfly-e2e-screen.png >/dev/null 2>&1 || true
+timeout --kill-after=5s 20s adb pull /sdcard/netfly-e2e-screen.png "$OUT/final-screen.png" >/dev/null 2>&1 || true
+adb_timeout 10 shell rm -f /sdcard/netfly-e2e-screen.png >/dev/null 2>&1 || true
+
+# Une capture présente mais noire ne constitue PAS une preuve d'interface.
+# Décode le PNG avec la bibliothèque standard et vérifie une vraie variation
+# de pixels (supporte les captures Android RGBA/RGB en 8 bits).
+python3 - "$OUT/final-screen.png" <<'PY'
+import struct, sys, zlib
+path = sys.argv[1]
+raw = open(path, "rb").read()
+assert raw[:8] == b"\x89PNG\r\n\x1a\n", "capture absente ou PNG invalide"
+pos, chunks = 8, []
+while pos < len(raw):
+    n = struct.unpack(">I", raw[pos:pos+4])[0]
+    kind = raw[pos+4:pos+8]
+    data = raw[pos+8:pos+8+n]
+    pos += 12 + n
+    if kind == b"IHDR":
+        width, height, depth, color, comp, filt, interlace = struct.unpack(">IIBBBBB", data)
+    elif kind == b"IDAT":
+        chunks.append(data)
+    elif kind == b"IEND":
+        break
+assert width >= 200 and height >= 300, f"capture trop petite: {width}x{height}"
+assert depth == 8 and color in (2, 6) and interlace == 0, f"format PNG non pris en charge: depth={depth}, color={color}, interlace={interlace}"
+bpp = 3 if color == 2 else 4
+stride = width * bpp
+data = zlib.decompress(b"".join(chunks))
+prev = bytearray(stride)
+samples = set()
+offset = 0
+for y in range(height):
+    mode = data[offset]; offset += 1
+    row = bytearray(data[offset:offset+stride]); offset += stride
+    for i in range(stride):
+        a = row[i-bpp] if i >= bpp else 0
+        b = prev[i]
+        c = prev[i-bpp] if i >= bpp else 0
+        if mode == 1: row[i] = (row[i] + a) & 255
+        elif mode == 2: row[i] = (row[i] + b) & 255
+        elif mode == 3: row[i] = (row[i] + ((a+b)//2)) & 255
+        elif mode == 4:
+            p = a+b-c
+            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+            pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+            row[i] = (row[i] + pr) & 255
+        elif mode != 0: raise AssertionError(f"filtre PNG inconnu: {mode}")
+    if y % max(1, height//40) == 0:
+        for x in range(0, width, max(1, width//40)):
+            i = x*bpp
+            samples.add(tuple(row[i:i+3]))
+    prev = row
+assert len(samples) >= 12, f"écran probablement noir/vide: seulement {len(samples)} couleurs échantillonnées"
+print(f"UI pixels: PASS ({width}x{height}, {len(samples)} couleurs échantillonnées)")
+PY
+
+# Ne traiter comme fatales que les erreurs issues des assets applicatifs.
+# Android System WebView 66 émet aussi quelques SyntaxError sur des scripts
+# injectés par Tauri à la racine (File: http://tauri.localhost/), mais l'app
+# continue et son bundle /assets/ s'exécute. Ces messages sont diagnostiques,
+# pas une preuve d'échec du bundle PWA.
+APP_JS_ERRORS="$(grep -Ei 'Uncaught SyntaxError|Uncaught ReferenceError' "$OUT/logcat.txt" | grep -E 'File: .*\/assets\/' || true)"
+if [ -n "$APP_JS_ERRORS" ]; then
+  echo "::error::Erreur JavaScript non interceptée dans un asset applicatif."
+  printf '%s\n' "$APP_JS_ERRORS" | tail -n 30
+  exit 1
+fi
+if grep -F 'globalThis is not defined' "$OUT/logcat.txt" >/dev/null 2>&1; then
+  echo "::error::Polyfill globalThis absent dans Android WebView."
+  exit 1
+fi
+if ! grep -E 'File: .*\/assets\/index-[^ ]+\.js.*\[netfly-native\]' "$OUT/logcat.txt" >/dev/null 2>&1; then
+  echo "::error::Le bundle PWA n'a pas exécuté le bootstrap Netfly attendu."
+  exit 1
+fi
+
+echo "ANDROID APK INSTALL + LAUNCH + STABILITY + NON-BLANK UI: PASS"
 ls -la "$OUT"
