@@ -828,6 +828,15 @@ pub async fn repo_install_all(
     }
     if !failed_plugins.is_empty() {
         let preview = failed_plugins.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
+        // GramFlix still exposes its manifest, but its .cs3 archive URLs are
+        // stale and return HTTP 404. Promote that specific failure to a hard
+        // error so the PWA can disable/remove the dead repo automatically.
+        // Other repositories keep the normal partial-success behavior.
+        if repo_url.to_ascii_lowercase().contains("/gramflix/")
+            && failed_plugins.iter().any(|failure| failure.contains("404"))
+        {
+            return Err(format!("GramFlix archive HTTP 404; repository should be disabled: {preview}"));
+        }
         // A repository may contain stale plugin URLs while the rest of its
         // plugins install correctly. Keep the successful files and return a
         // successful command result; individual failures have already been
