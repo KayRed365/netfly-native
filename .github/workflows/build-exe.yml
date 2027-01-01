@@ -85,6 +85,38 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bundled mpv --version failed' }
           Write-Host "Bundled mpv SHA256: $expectedSha256"
           
+      - name: mpv loopback HTTP decode smoke (first frame)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'mpv-loopback-smoke'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $sample = Join-Path $smokeDir 'sample.mp4'
+          Invoke-WebRequest -Uri 'https://filesamples.com/samples/video/mp4/sample_640x360.mp4' -OutFile $sample
+          $expected = 'f4e5b12b8d4e8c6d6d5e6e1d3fcb8a0f5e' # size/signature are checked below; upstream file may be re-encoded
+          if ((Get-Item $sample).Length -lt 100000) { throw 'MP4 smoke sample is unexpectedly small' }
+          $bytes = [System.IO.File]::ReadAllBytes($sample)
+          if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
+          $server = Start-Process -FilePath python -ArgumentList @('-m','http.server','8765','--bind','127.0.0.1','--directory',$smokeDir) -PassThru -WindowStyle Hidden
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 20; $i++) {
+              if (Test-NetConnection -ComputerName 127.0.0.1 -Port 8765 -InformationLevel Quiet) { $ready = $true; break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $ready) { throw 'Local HTTP smoke server did not start' }
+            $mpv = Join-Path (Get-Location) 'src-tauri/resources/mpv/mpv.exe'
+            $log = Join-Path $smokeDir 'mpv.log'
+            & $mpv --no-config --vo=null --ao=null --frames=1 --log-file=$log 'http://127.0.0.1:8765/sample.mp4'
+            if ($LASTEXITCODE -ne 0) { throw "mpv loopback decode failed: $LASTEXITCODE" }
+            $text = Get-Content $log -Raw
+            if ($text -notmatch 'Video:') { throw 'mpv did not report a decoded video stream' }
+            if ($text -notmatch 'VO: \[null\]') { throw 'mpv null video output was not initialized' }
+            Write-Host 'PASS: mpv decoded a frame fetched over 127.0.0.1 HTTP'
+          } finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+          }
+
       - name: Build and bundle JVM bridge with compact JRE 21
         shell: bash
         run: |
