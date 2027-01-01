@@ -106,8 +106,8 @@ if not pixels:
     raise SystemExit("::error::Screenshot contains no pixels.")
 visible = sum(1 for r, g, b in pixels if max(r, g, b) >= 40)
 ratio = visible / len(pixels)
-print(f"Screenshot: {image.width}x{image.height}; non-black UI pixels: {ratio:.2%}")
-if ratio < 1.0:
+print(f"Screenshot: {image.width}x{image.height}; non-black UI pixels: {ratio:.2%} (minimum 1%)")
+if ratio < 0.01:
     raise SystemExit("::error::Screenshot is effectively blank/black; UI render not validated.")
 PY
 
