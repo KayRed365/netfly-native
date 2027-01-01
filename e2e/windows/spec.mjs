@@ -183,7 +183,23 @@ const run = async () => {
       document.body?.innerText?.includes('Dépôts') ||
       document.body?.innerText?.includes('nécessite un compte') ||
       document.body?.innerText?.includes('Chargement')
-    ), { timeout: 30_000, timeoutMsg: 'la page Extensions ne rend aucun contenu' });
+    ), { timeout: 30_000, timeoutMsg: 'la page Extensions ne rend aucun contenu' }).catch(async (error) => {
+      const diag = await browser.execute(() => ({
+        href: location.href,
+        readyState: document.readyState,
+        title: document.title,
+        rootText: (document.querySelector('#root')?.innerText || '').slice(0, 5000),
+        bodyText: (document.body?.innerText || '').slice(0, 7000),
+        rootHtml: (document.querySelector('#root')?.innerHTML || '').slice(0, 2500),
+        appRoot: Boolean(document.querySelector('[data-testid="app-root"]')),
+        links: [...document.querySelectorAll('a')].slice(0, 30).map((a) => ({
+          text: (a.innerText || '').trim().slice(0, 80),
+          href: a.getAttribute('href'),
+        })),
+      })).catch((cause) => ({ diagnosticError: String(cause) }));
+      console.error('[e2e-windows] page-render diagnostic:', JSON.stringify(diag));
+      throw new Error(`la page Extensions ne rend aucun contenu: ${JSON.stringify(diag)}; cause=${error.message}`);
+    });
     const syncBtn = await findByTextOrSelector(browser, '[data-testid="sync-button"]', 'Resynchroniser', 60_000)
       .catch(async (error) => {
         const diag = await browser.execute(() => ({

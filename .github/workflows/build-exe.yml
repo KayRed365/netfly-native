@@ -237,7 +237,6 @@ jobs:
 
       - name: Upload Windows artifacts to Cloudflare R2 (primary)
         if: github.ref == 'refs/heads/main'
-        continue-on-error: true
         shell: bash
         env:
           R2_API_TOKEN: ${{ secrets.R2_API_TOKEN }}
@@ -258,18 +257,20 @@ jobs:
             exit 0
           fi
           API="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/r2/buckets/${BUCKET}/objects"
+          RESPONSE_FILE="r2-windows-response.json"
+          trap 'rm -f "$RESPONSE_FILE"' EXIT
           upload() {
             local file="$1" key="$2" type="$3"
             [ -f "$file" ] || return 0
             local code
-            code=$(curl -sS --max-time 300 -o /tmp/r2-windows-response.json -w "%{http_code}" -X PUT \
+            code=$(curl -sS --max-time 300 -o $RESPONSE_FILE -w "%{http_code}" -X PUT \
               -H "Authorization: Bearer ${R2_API_TOKEN}" \
               -H "Content-Type: ${type}" \
               --data-binary @"$file" "${API}/${key}")
             echo "R2 PUT ${key} -> HTTP ${code}"
-            cat /tmp/r2-windows-response.json
+            cat $RESPONSE_FILE
             [ "$code" = "200" ] || return 1
-            python -c "import json; d=json.load(open('/tmp/r2-windows-response.json')); raise SystemExit(0 if d.get('success') is True else 1)"
+            python -c "import json; d=json.load(open('$RESPONSE_FILE')); raise SystemExit(0 if d.get('success') is True else 1)"
           }
           for f in out/*.msi out/*-setup.exe out/*.sig; do
             [ -f "$f" ] || continue
@@ -279,18 +280,20 @@ jobs:
 
       - name: Verify public Windows R2 URLs
         if: github.ref == 'refs/heads/main'
-        continue-on-error: true
         shell: bash
         run: |
+          set -euo pipefail
           BASE="${R2_PUBLIC_URL:-https://pub-4f3b6cf109a84c4792dc21f663beede4.r2.dev}"
           BASE="${BASE%/}"
           for f in out/*.msi out/*-setup.exe; do
             [ -f "$f" ] || continue
             code=$(curl -sS --max-time 30 -o /dev/null -w "%{http_code}" -r 0-0 "${BASE}/windows/$(basename "$f")")
             echo "R2 GET $(basename "$f") -> HTTP ${code}"
+            [ "$code" = "206" ] || [ "$code" = "200" ]
           done
           code=$(curl -sS --max-time 30 -o /dev/null -w "%{http_code}" "${BASE}/latest.json")
           echo "R2 GET latest.json -> HTTP ${code}"
+          [ "$code" = "200" ]
 
       - name: Upload EXE artifact (best effort, quota-safe)
         continue-on-error: true
