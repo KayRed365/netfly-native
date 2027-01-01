@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deterministic Android emulator smoke: install, launch and verify app survival.
+# Deterministic Android emulator smoke: install, launch and verify app survival + rendered UI.
 # Every adb operation is bounded so a lost emulator fails fast with diagnostics.
 set -euo pipefail
 TAG="${1:-a1}"
@@ -85,6 +85,31 @@ if grep -E "FATAL EXCEPTION|Process: ai\.netfly\.app|Fatal signal.*ai\.netfly\.a
   exit 1
 fi
 
+# A live Android process is not proof that the remote PWA rendered. Reject
+# JavaScript parse/runtime startup failures before accepting the screenshot.
+if grep -E 'Tauri/Console.*(Uncaught SyntaxError|Uncaught ReferenceError|Failed to load module script)' "$OUT/logcat.txt" >/dev/null 2>&1; then
+  echo "::error::PWA JavaScript failed during WebView startup; UI is not validated."
+  grep -E 'Tauri/Console.*(Uncaught SyntaxError|Uncaught ReferenceError|Failed to load module script)' "$OUT/logcat.txt" | tail -n 30
+  exit 1
+fi
+
 timeout --kill-after=5s 20s adb exec-out screencap -p > "$OUT/final-screen.png" 2>/dev/null || true
-echo "ANDROID APK INSTALL + LAUNCH + STABILITY: PASS"
+test -s "$OUT/final-screen.png" || { echo "::error::Android screenshot missing or empty."; exit 1; }
+python3 -m pip install --quiet Pillow
+python3 - "$OUT/final-screen.png" <<'PY'
+import sys
+from PIL import Image
+
+image = Image.open(sys.argv[1]).convert("RGB")
+pixels = list(image.getdata())
+if not pixels:
+    raise SystemExit("::error::Screenshot contains no pixels.")
+visible = sum(1 for r, g, b in pixels if max(r, g, b) >= 40)
+ratio = visible / len(pixels)
+print(f"Screenshot: {image.width}x{image.height}; non-black UI pixels: {ratio:.2%}")
+if ratio < 1.0:
+    raise SystemExit("::error::Screenshot is effectively blank/black; UI render not validated.")
+PY
+
+echo "ANDROID APK INSTALL + LAUNCH + STABILITY + UI RENDER: PASS"
 ls -la "$OUT"
