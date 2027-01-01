@@ -21,7 +21,7 @@ def build_handler(file_path: Path):
             start, end, status = 0, size - 1, 200
 
             if range_header:
-                match = re.fullmatch(r"bytes=(\\d*)-(\\d*)", range_header.strip(), re.I)
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip(), re.I)
                 if not match or (not match.group(1) and not match.group(2)):
                     self.send_error(416, "Invalid Range")
                     return
