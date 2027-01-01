@@ -79,6 +79,17 @@ jobs:
           test -s dist/index.html
           echo "Embedded PWA bundle: $(find dist/assets -type f | wc -l) assets"
           echo "PWA Android 66 compatibility source: e2413066f776560d48f3ede94b672bcce0af261d (globalThis polyfill included)"
+      - name: Configure test APK to load embedded PWA
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const p = 'src-tauri/tauri.conf.json';
+          const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+          j.build.beforeBuildCommand = '';
+          j.app.windows[0].url = 'index.html';
+          fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+          NODE
       - name: Icônes (offline, scripts/make_icon.py)
         shell: bash
         run: |
