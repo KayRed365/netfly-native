@@ -662,12 +662,17 @@ pub async fn repo_install_all(
     }
     if !failed_plugins.is_empty() {
         let preview = failed_plugins.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
-        return Err(format!(
-            "{} plugin(s) non installés depuis {} : {}",
+        // A repository may contain stale plugin URLs while the rest of its
+        // plugins install correctly. Keep the successful files and return a
+        // successful command result; individual failures have already been
+        // emitted through plugin-install-progress (ok=false) for the UI.
+        // Only manifest/repository-level failures above remain hard errors.
+        log::warn!(
+            "[plugins] synchronisation partielle : {} plugin(s) non installés depuis {} : {}",
             failed_plugins.len(),
             repo_url,
             preview
-        ));
+        );
     }
     Ok(installed)
 }
