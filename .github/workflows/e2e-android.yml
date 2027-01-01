@@ -144,7 +144,7 @@ jobs:
           # le ToS que la spec attend. On aligne la version du debug sur celle
           # du manifest R2 : un appareil à jour n'affiche PAS de mise à jour.
           R2_MANIFEST="https://pub-5bcca5c879a14a0ab62baf6876cf9693.r2.dev/latest-android.json"
-          RELV="$(curl -sf --max-time 20 "$R2_MANIFEST" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{console.log('')}})")"
+          # Le manifeste public peut répondre 404/429 pendant une mise à jour R2 ;\n          # ce contrôle de version est facultatif et ne doit jamais bloquer le build E2E.\n          RELV="$(curl -sf --max-time 20 "$R2_MANIFEST" 2>/dev/null | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{console.log(JSON.parse(d).version||'')}catch{console.log('')}})" || true)"
           if [ -n "$RELV" ]; then
             echo "version release courante : $RELV — alignement du debug APK"
             node -e "const fs=require('fs');const p='src-tauri/tauri.conf.json';const j=JSON.parse(fs.readFileSync(p,'utf8'));j.version='$RELV';fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')"
