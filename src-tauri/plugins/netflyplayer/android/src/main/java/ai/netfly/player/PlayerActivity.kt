@@ -13,6 +13,8 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -115,7 +117,22 @@ class PlayerActivity : AppCompatActivity() {
             source = MergingMediaSource(source, subSource)
         }
 
-        val p = ExoPlayer.Builder(this).build()
+        // Le lecteur natif est le secours explicite lorsque le décodeur
+        // HTML5/WebView refuse un torrent MKV/HEVC ou un flux lourd.
+        val renderers = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs
+                5_000,  // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+        val p = ExoPlayer.Builder(this, renderers)
+            .setLoadControl(loadControl)
+            .build()
         p.setMediaSource(source)
         p.prepare()
         p.playWhenReady = true
