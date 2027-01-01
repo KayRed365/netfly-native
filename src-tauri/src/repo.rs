@@ -210,10 +210,18 @@ struct CacheEntry {
     plugins: Vec<PluginDescriptor>,
 }
 
-fn read_cache(path: &Path, repo_url: &str) -> Option<Vec<PluginDescriptor>> {
+fn repo_cache_key(repo_url: &str, languages: &[String], types: &[MediaKind]) -> String {
+    let mut langs: Vec<String> = languages.iter().map(|l| l.to_ascii_lowercase()).collect();
+    langs.sort();
+    let mut media_types: Vec<String> = types.iter().map(|t| format!("{t:?}")).collect();
+    media_types.sort();
+    format!("{repo_url}|languages={}|types={}", langs.join(","), media_types.join(","))
+}
+
+fn read_cache(path: &Path, cache_key: &str) -> Option<Vec<PluginDescriptor>> {
     let raw = std::fs::read_to_string(path).ok()?;
     let all: HashMap<String, CacheEntry> = serde_json::from_str(&raw).ok()?;
-    let hit = all.get(repo_url)?;
+    let hit = all.get(cache_key)?;
     if now_secs().saturating_sub(hit.at) < CACHE_TTL_SECS {
         Some(hit.plugins.clone())
     } else {
@@ -221,13 +229,13 @@ fn read_cache(path: &Path, repo_url: &str) -> Option<Vec<PluginDescriptor>> {
     }
 }
 
-fn write_cache(path: &Path, repo_url: &str, plugins: &[PluginDescriptor]) {
+fn write_cache(path: &Path, cache_key: &str, plugins: &[PluginDescriptor]) {
     let mut all: HashMap<String, CacheEntry> = std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
     all.insert(
-        repo_url.to_string(),
+        cache_key.to_string(),
         CacheEntry { at: now_secs(), plugins: plugins.to_vec() },
     );
     if let Ok(json) = serde_json::to_string(&all) {
@@ -236,12 +244,18 @@ fn write_cache(path: &Path, repo_url: &str, plugins: &[PluginDescriptor]) {
 }
 
 fn plugin_matches(plugin: &PluginDescriptor, languages: &[String], types: &[MediaKind]) -> bool {
-    let lang_ok = plugin
-        .language
-        .as_ref()
-        .map(|l| languages.iter().any(|want| want.eq_ignore_ascii_case(l)))
-        .unwrap_or(true);
-    let type_ok = plugin.types.is_empty() || plugin.types.iter().any(|t| types.contains(t));
+    // An empty filter means "all", not "none". NETFLY deliberately passes
+    // empty lists so the runtime can load every language and media category;
+    // ranking/filtering happens later at search time.
+    let lang_ok = languages.is_empty()
+        || plugin
+            .language
+            .as_ref()
+            .map(|l| languages.iter().any(|want| want.eq_ignore_ascii_case(l)))
+            .unwrap_or(true);
+    let type_ok = types.is_empty()
+        || plugin.types.is_empty()
+        || plugin.types.iter().any(|t| types.contains(t));
     lang_ok && type_ok
 }
 
@@ -355,16 +369,19 @@ async fn resolve_repo(
     }
 
     let mut out = Vec::new();
+    let mut list_errors = Vec::new();
     for list_url in manifest.plugin_lists {
         let plugins: Vec<PluginDescriptor> = match get_with_retries(client, &list_url, 3).await {
             Ok(resp) => match json_or_diagnose(resp, "plugins.json", &list_url).await {
                 Ok(parsed) => parsed,
                 Err(e) => {
+                    list_errors.push(format!("{list_url}: {e}"));
                     log::warn!("liste {list_url} ignorée : {e}");
                     continue;
                 }
             },
             Err(e) => {
+                list_errors.push(format!("{list_url}: erreur réseau {e}"));
                 log::warn!("liste {list_url} ignorée : erreur réseau {e}");
                 continue;
             }
@@ -376,6 +393,12 @@ async fn resolve_repo(
                 out.push(plugin);
             }
         }
+    }
+    if out.is_empty() && !list_errors.is_empty() {
+        let preview = list_errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+        return Err(format!(
+            "aucun plugin récupéré depuis {repo_url} ; toutes les listes ont échoué : {preview}"
+        ));
     }
     Ok(out)
 }
@@ -391,8 +414,12 @@ async fn resolve_repo_cached(
     types: &[MediaKind],
     force: bool,
 ) -> Result<Vec<PluginDescriptor>, String> {
+    // The resolved list is filter-dependent; cache keys must include both
+    // filters or an old FR-only cache can hide other languages/categories
+    // after the caller switches to the all-plugins mode.
+    let cache_key = repo_cache_key(repo_url, languages, types);
     if !force {
-        if let Some(hit) = read_cache(cache_path, repo_url) {
+        if let Some(hit) = read_cache(cache_path, &cache_key) {
             log::debug!("cache dépôt atteint pour {repo_url} ({} plugins)", hit.len());
             return Ok(hit);
         }
@@ -404,7 +431,7 @@ async fn resolve_repo_cached(
         log::warn!("résultat vide pour {repo_url} : non mis en cache");
         return Ok(fresh);
     }
-    write_cache(cache_path, repo_url, &fresh);
+    write_cache(cache_path, &cache_key, &fresh);
     Ok(fresh)
 }
 
@@ -570,6 +597,9 @@ pub async fn repo_install_all(
     let mut installed = Vec::new();
     let mut done = 0usize;
     let total_conflicts = skipped_conflicts.len();
+    // Name conflicts are reported through progress/logs but are not network
+    // download failures; only failed downloads make the repo sync partial.
+    let mut failed_plugins: Vec<String> = Vec::new();
     for name in &skipped_conflicts {
         done += 1;
         let _ = app.emit(
@@ -599,12 +629,14 @@ pub async fn repo_install_all(
                 installed.push(plugin);
             }
             Ok((plugin, _dest, Err(e))) => {
+                failed_plugins.push(format!("{}: {}", plugin.name, e));
                 let _ = app.emit(
                     "plugin-install-progress",
                     InstallProgress { repo: &repo_url, name: &plugin.name, done, total, ok: false, error: Some(e) },
                 );
             }
             Err(e) => {
+                failed_plugins.push(format!("worker: {e}"));
                 let _ = app.emit(
                     "plugin-install-progress",
                     InstallProgress { repo: &repo_url, name: "", done, total, ok: false, error: Some(e.to_string()) },
@@ -616,6 +648,15 @@ pub async fn repo_install_all(
     write_manifest(&manifest_path, &map)?;
     if total_conflicts > 0 {
         log::warn!("[plugins] {} plugin(s) de {} ignoré(s) pour conflit de nom (aucun fichier écrasé)", total_conflicts, repo_url);
+    }
+    if !failed_plugins.is_empty() {
+        let preview = failed_plugins.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
+        return Err(format!(
+            "{} plugin(s) non installés depuis {} : {}",
+            failed_plugins.len(),
+            repo_url,
+            preview
+        ));
     }
     Ok(installed)
 }
@@ -711,6 +752,56 @@ pub async fn repo_remove_repo(
 /* ------------------------------------------------------------------ */
 /* Tests phase 5.13 (OBJECTIF 4) : politique de collision              */
 /* ------------------------------------------------------------------ */
+#[cfg(test)]
+mod plugin_filter_tests {
+    use super::{plugin_matches, repo_cache_key, MediaKind, PluginDescriptor};
+
+    fn plugin(language: Option<&str>, types: Vec<MediaKind>) -> PluginDescriptor {
+        PluginDescriptor {
+            name: "test".to_string(),
+            version: None,
+            language: language.map(str::to_string),
+            types,
+            url: "https://example.com/test.cs3".to_string(),
+            repository: "https://example.com/repo.json".to_string(),
+            installed_path: None,
+            repo_url: None,
+        }
+    }
+
+    #[test]
+    fn cache_key_changes_when_repository_filters_change() {
+        let url = "https://example.com/repo.json";
+        let fr_movie = repo_cache_key(url, &["fr".to_string()], &[MediaKind::Movie]);
+        let all = repo_cache_key(url, &[], &[]);
+        assert_ne!(fr_movie, all, "a filtered cache must never satisfy an all-plugins request");
+    }
+
+    #[test]
+    fn empty_language_and_type_filters_mean_all() {
+        let fr_movie = plugin(Some("fr"), vec![MediaKind::Movie]);
+        let id_live = plugin(Some("id"), vec![MediaKind::Other]);
+        let no_metadata = plugin(None, vec![]);
+        assert!(plugin_matches(&fr_movie, &[], &[]));
+        assert!(plugin_matches(&id_live, &[], &[]));
+        assert!(plugin_matches(&no_metadata, &[], &[]));
+    }
+
+    #[test]
+    fn explicit_filters_still_restrict_plugins() {
+        let fr_movie = plugin(Some("fr"), vec![MediaKind::Movie]);
+        let id_live = plugin(Some("id"), vec![MediaKind::Other]);
+        assert!(plugin_matches(&fr_movie, &["fr".to_string()], &[MediaKind::Movie]));
+        assert!(!plugin_matches(&id_live, &["fr".to_string()], &[MediaKind::Movie]));
+    }
+
+    #[test]
+    fn empty_language_filter_does_not_hide_live_or_other_media_types() {
+        let id_live = plugin(Some("id"), vec![MediaKind::Other]);
+        assert!(plugin_matches(&id_live, &[], &[]));
+    }
+}
+
 #[cfg(test)]
 mod collision_tests {
     use super::{decide_install, InstallDecision, PluginDescriptor};
