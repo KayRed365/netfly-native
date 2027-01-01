@@ -973,7 +973,7 @@ mod hls_parser_tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let playlist = "#EXTM3U\\n#EXT-X-VERSION:7\\n#EXT-X-MAP:URI=\\\"init.mp4\\\"\\n#EXTINF:4.0,\\n#EXT-X-BYTERANGE:3@2\\nblob.m4s\\n#EXTINF:4.0,\\n#EXT-X-BYTERANGE:3\\nblob.m4s\\n#EXT-X-ENDLIST\\n".to_string();
+        let playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:3@2\nblob.m4s\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:3\nblob.m4s\n#EXT-X-ENDLIST\n".to_string();
 
         let server = tokio::spawn(async move {
             for _ in 0..4 {
@@ -984,7 +984,7 @@ mod hls_parser_tests {
                     let n = socket.read(&mut chunk).await.unwrap();
                     if n == 0 { break; }
                     request.extend_from_slice(&chunk[..n]);
-                    if request.windows(4).any(|w| w == b"\\r\\n\\r\\n") { break; }
+                    if request.windows(4).any(|w| w == b"\r\n\r\n") { break; }
                 }
                 let request_text = String::from_utf8_lossy(&request);
                 let first_line = request_text.lines().next().unwrap_or("");
@@ -1006,7 +1006,7 @@ mod hls_parser_tests {
                     other => panic!("unexpected fixture path: {other}"),
                 };
                 let response = format!(
-                    "HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
