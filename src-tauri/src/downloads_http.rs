@@ -570,8 +570,13 @@ async fn hls_media_playlist(client: &reqwest::Client, url: reqwest::Url) -> Resu
     Ok((url, text))
 }
 
-/// D'une playlist média : (URI du segment d'initialisation #EXT-X-MAP si
-/// présent, liste ordonnée des URIs de segments).
+/// D'une playlist média : segment d'initialisation et liste ordonnée des segments.
+#[derive(Clone, Debug)]
+struct HlsInit {
+    uri: String,
+    byte_range: Option<(u64, u64)>,
+}
+
 #[derive(Clone, Debug)]
 struct HlsSegment {
     uri: String,
@@ -581,8 +586,6 @@ struct HlsSegment {
 fn parse_hls_range(value: &str, previous_end: Option<u64>) -> Option<(u64, u64)> {
     let value = value.trim();
     let (length_text, explicit_start) = if let Some((length, offset)) = value.split_once('@') {
-        // An explicit but malformed offset is invalid; never reinterpret it
-        // as an implicit offset from the preceding segment.
         (length, Some(offset.trim().parse::<u64>().ok()?))
     } else {
         (value, None)
@@ -593,8 +596,8 @@ fn parse_hls_range(value: &str, previous_end: Option<u64>) -> Option<(u64, u64)>
     Some((start, start.checked_add(length - 1)?))
 }
 
-fn hls_parse_media(text: &str) -> (Option<String>, Vec<HlsSegment>) {
-    let mut init: Option<String> = None;
+fn hls_parse_media(text: &str) -> Result<(Option<HlsInit>, Vec<HlsSegment>), String> {
+    let mut init: Option<HlsInit> = None;
     let mut segments: Vec<HlsSegment> = Vec::new();
     let mut pending_range: Option<String> = None;
     let mut last_end_by_uri: HashMap<String, u64> = HashMap::new();
@@ -602,23 +605,41 @@ fn hls_parse_media(text: &str) -> (Option<String>, Vec<HlsSegment>) {
         let line = line.trim();
         if let Some(attrs) = line.strip_prefix("#EXT-X-MAP:") {
             if init.is_none() {
-                init = attrs.split(',').find_map(|kv| {
+                let uri = attrs.split(',').find_map(|kv| {
                     let kv = kv.trim();
                     kv.strip_prefix("URI=\"").and_then(|v| v.strip_suffix('"').map(String::from))
                 });
+                if let Some(uri) = uri {
+                    let range_text = attrs.split(',').find_map(|kv| {
+                        kv.trim().strip_prefix("BYTERANGE=\"").and_then(|v| v.strip_suffix('"'))
+                    });
+                    let byte_range = match range_text {
+                        Some(raw) => Some(parse_hls_range(raw, last_end_by_uri.get(&uri).copied())
+                            .ok_or_else(|| format!("BYTERANGE #EXT-X-MAP invalide: {raw}"))?),
+                        None => None,
+                    };
+                    if let Some((_, end)) = byte_range { last_end_by_uri.insert(uri.clone(), end); }
+                    init = Some(HlsInit { uri, byte_range });
+                } else {
+                    return Err("#EXT-X-MAP sans attribut URI valide".into());
+                }
             }
         } else if let Some(value) = line.strip_prefix("#EXT-X-BYTERANGE:") {
-            pending_range = Some(value.trim().to_string());
+            if pending_range.replace(value.trim().to_string()).is_some() {
+                return Err("directive #EXT-X-BYTERANGE répétée sans URI de segment".into());
+            }
         } else if !line.is_empty() && !line.starts_with('#') {
-            let range = pending_range.take().and_then(|raw| {
-                let previous = last_end_by_uri.get(line).copied();
-                parse_hls_range(&raw, previous)
-            });
+            let range = match pending_range.take() {
+                Some(raw) => Some(parse_hls_range(&raw, last_end_by_uri.get(line).copied())
+                    .ok_or_else(|| format!("BYTERANGE média invalide pour {line}: {raw}"))?),
+                None => None,
+            };
             if let Some((_, end)) = range { last_end_by_uri.insert(line.to_string(), end); }
             segments.push(HlsSegment { uri: line.to_string(), byte_range: range });
         }
     }
-    (init, segments)
+    if let Some(raw) = pending_range { return Err(format!("BYTERANGE sans URI de segment: {raw}")); }
+    Ok((init, segments))
 }
 
 /// P5.12 — un flux HLS chiffré (AES-128/SAMPLE-AES) concaténé sans déchiffrement
@@ -724,8 +745,8 @@ pub async fn download_hls_start(
     let parsed = reqwest::Url::parse(&url).map_err(|e| format!("URL HLS invalide: {e}"))?;
     let (_, playlist) = hls_media_playlist(&client, parsed).await?;
     hls_encryption_check(&playlist)?;
-    let (init_uri, _) = hls_parse_media(&playlist);
-    let extension = if init_uri.is_some() { "mp4" } else { "ts" };
+    let (init, _) = hls_parse_media(&playlist)?;
+    let extension = if init.is_some() { "mp4" } else { "ts" };
     let file_name = sanitize_name(&name, &url);
     let mut stem = file_name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(file_name.clone());
     if stem.is_empty() { stem = "telechargement".into(); }
@@ -789,7 +810,10 @@ async fn run_hls_download_resumed(
     if let Err(e) = hls_encryption_check(&playlist) {
         return Outcome::Failed { written: 0, error: e };
     }
-    let (init_uri, segments) = hls_parse_media(&playlist);
+    let (init, segments) = match hls_parse_media(&playlist) {
+        Ok(parsed) => parsed,
+        Err(e) => return Outcome::Failed { written: 0, error: e },
+    };
     if segments.is_empty() {
         return Outcome::Failed { written: 0, error: "playlist HLS sans segment".into() };
     }
@@ -818,12 +842,12 @@ async fn run_hls_download_resumed(
     // Segment d'initialisation (#EXT-X-MAP, conteneurs fMP4) : écrit UNE fois,
     // tout au début du fichier — sans lui le .ts/fMP4 est illisible.
     if !resuming {
-        if let Some(init) = &init_uri {
-            let init_url = match hls_resolve(&media_url, init) {
+        if let Some(init) = &init {
+            let init_url = match hls_resolve(&media_url, &init.uri) {
                 Some(u) => u,
-                None => return Outcome::Failed { written: 0, error: format!("segment d'initialisation invalide: {init}") },
+                None => return Outcome::Failed { written: 0, error: format!("segment d'initialisation invalide: {}", init.uri) },
             };
-            match fetch_bytes(&client, init_url, "segment d'initialisation").await {
+            match fetch_segment(&client, init_url, init.byte_range).await {
                 Ok(bytes) => {
                     if let Err(e) = file.write_all(&bytes).await {
                         return Outcome::Failed { written: 0, error: format!("écriture init: {e}") };
@@ -907,7 +931,7 @@ mod hls_parser_tests {
     #[test]
     fn parses_explicit_and_implicit_byte_ranges_for_same_resource() {
         let text = "#EXTM3U\n#EXT-X-BYTERANGE:100@0\nblob.bin\n#EXT-X-BYTERANGE:50\nblob.bin\n";
-        let (_, segments) = hls_parse_media(text);
+        let (_, segments) = hls_parse_media(text).unwrap();
         assert_eq!(segments[0].byte_range, Some((0, 99)));
         assert_eq!(segments[1].byte_range, Some((100, 149)));
     }
@@ -926,8 +950,8 @@ mod hls_parser_tests {
     #[test]
     fn map_uri_identifies_fmp4_playlist() {
         let text = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\nsegment.m4s\n";
-        let (init, segments) = hls_parse_media(text);
-        assert_eq!(init.as_deref(), Some("init.mp4"));
+        let (init, segments) = hls_parse_media(text).unwrap();
+        assert_eq!(init.as_ref().map(|v| v.uri.as_str()), Some("init.mp4"));
         assert_eq!(segments[0].uri, "segment.m4s");
     }
     async fn range_fixture_response(status: &str, body: &str) -> reqwest::Url {
@@ -950,6 +974,17 @@ mod hls_parser_tests {
             socket.write_all(&body).await.unwrap();
         });
         reqwest::Url::parse(&format!("http://{addr}/blob.bin")).unwrap()
+    }
+
+
+    #[test]
+    fn parses_map_byterange_and_rejects_malformed_media_range() {
+        let text = "#EXTM3U\n#EXT-X-MAP:URI=\"shared.mp4\",BYTERANGE=\"4@0\"\n#EXT-X-BYTERANGE:3@4\nshared.mp4\n";
+        let (init, segments) = hls_parse_media(text).unwrap();
+        assert_eq!(init.unwrap().byte_range, Some((0, 3)));
+        assert_eq!(segments[0].byte_range, Some((4, 6)));
+        let malformed = "#EXTM3U\n#EXT-X-BYTERANGE:3@bad\nshared.mp4\n";
+        assert!(hls_parse_media(malformed).is_err());
     }
 
     #[tokio::test]
