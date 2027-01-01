@@ -57,6 +57,34 @@ jobs:
         shell: bash
         run: npm install 2>&1 | tee -a exe.log
 
+      - name: Bundle portable mpv for native torrent playback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'mpv-x86_64.7z'
+          $url = 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z'
+          $expectedSha256 = 'f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actualSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "mpv archive SHA256 mismatch: $actualSha256"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'mpv-extract'
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path $sevenZip)) { throw "7-Zip not found: $sevenZip" }
+          & $sevenZip x $archive "-o$extract" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed: $LASTEXITCODE" }
+          $mpv = Get-ChildItem -Path $extract -Filter 'mpv.exe' -File -Recurse | Select-Object -First 1
+          if (-not $mpv) { throw 'mpv.exe missing from the pinned upstream archive' }
+          $destination = Join-Path (Get-Location) 'src-tauri/resources/mpv'
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item -Path (Join-Path $mpv.Directory.FullName '*') -Destination $destination -Recurse -Force
+          if (-not (Test-Path (Join-Path $destination 'mpv.exe'))) { throw 'mpv.exe was not copied to Tauri resources' }
+          & (Join-Path $destination 'mpv.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled mpv --version failed' }
+          Write-Host "Bundled mpv SHA256: $expectedSha256"
+          
       - name: Build and bundle JVM bridge with compact JRE 21
         shell: bash
         run: |
