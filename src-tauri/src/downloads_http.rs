@@ -930,4 +930,41 @@ mod hls_parser_tests {
         assert_eq!(init.as_deref(), Some("init.mp4"));
         assert_eq!(segments[0].uri, "segment.m4s");
     }
+    async fn range_fixture_response(status: &str, body: &str) -> reqwest::Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        let body = body.as_bytes().to_vec();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..n]);
+            assert!(request.to_ascii_lowercase().contains("range: bytes=2-4"), "missing Range header: {request}");
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        reqwest::Url::parse(&format!("http://{addr}/blob.bin")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn fetch_segment_uses_and_validates_http_206_range() {
+        let url = range_fixture_response("206 Partial Content", "cde").await;
+        let client = reqwest::Client::new();
+        let bytes = fetch_segment(&client, url, Some((2, 4))).await.unwrap();
+        assert_eq!(bytes, b"cde");
+    }
+
+    #[tokio::test]
+    async fn fetch_segment_slices_full_body_when_server_ignores_range() {
+        let url = range_fixture_response("200 OK", "abcdefgh").await;
+        let client = reqwest::Client::new();
+        let bytes = fetch_segment(&client, url, Some((2, 4))).await.unwrap();
+        assert_eq!(bytes, b"cde");
+    }
 }
