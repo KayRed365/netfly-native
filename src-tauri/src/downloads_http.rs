@@ -973,7 +973,17 @@ mod hls_parser_tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MAP:URI=\\"init.mp4\\"\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:3@2\nblob.m4s\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:3\nblob.m4s\n#EXT-X-ENDLIST\n".to_string();
+        let playlist = r#"#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:3@2
+blob.m4s
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:3
+blob.m4s
+#EXT-X-ENDLIST
+"#.to_string();
 
         let server = tokio::spawn(async move {
             for _ in 0..4 {
