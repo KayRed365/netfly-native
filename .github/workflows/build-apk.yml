@@ -250,6 +250,35 @@ jobs:
             [ -f android-launcher-preview.png ] && cp android-launcher-preview.png out/; rm -f out/*.idsig
             echo "has_apk=true" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee -a "$LOG"
+      - name: Verify CloudStream runtime classes survive R8
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, sys, zipfile
+          required = [
+              b"Lcom/lagradost/cloudstream3/plugins/Plugin;",
+              b"Lcom/lagradost/cloudstream3/plugins/BasePlugin;",
+              b"Lcom/lagradost/cloudstream3/APIHolder;",
+          ]
+          apks = glob.glob("out/*.apk")
+          if not apks:
+              raise SystemExit("No APK available for CloudStream class check")
+          failed = False
+          for apk in apks:
+              with zipfile.ZipFile(apk) as z:
+                  dex = b"".join(z.read(n) for n in z.namelist()
+                                 if n == "classes.dex" or
+                                 (n.startswith("classes") and n.endswith(".dex")))
+              missing = [x.decode() for x in required if x not in dex]
+              if missing:
+                  print(f"FAIL {apk}: missing runtime classes: {missing}")
+                  failed = True
+              else:
+                  print(f"PASS {apk}: Plugin, BasePlugin and APIHolder retained")
+          if failed:
+              raise SystemExit(1)
+          PY
       - name: Prove the APK is signed and not empty
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
         shell: bash
