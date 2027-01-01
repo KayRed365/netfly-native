@@ -1010,13 +1010,13 @@ mod hls_parser_tests {
         let addr = listener.local_addr().unwrap();
         let playlist = r#"#EXTM3U
 #EXT-X-VERSION:7
-#EXT-X-MAP:URI="init.mp4"
+#EXT-X-MAP:URI="shared.mp4",BYTERANGE="4@0"
 #EXTINF:4.0,
-#EXT-X-BYTERANGE:3@2
-blob.m4s
+#EXT-X-BYTERANGE:3@4
+shared.mp4
 #EXTINF:4.0,
 #EXT-X-BYTERANGE:3
-blob.m4s
+shared.mp4
 #EXT-X-ENDLIST
 "#.to_string();
 
@@ -1036,14 +1036,14 @@ blob.m4s
                 let target = first_line.split_whitespace().nth(1).unwrap_or("/");
                 let (status, body) = match target {
                     "/index.m3u8" => ("200 OK", playlist.as_bytes().to_vec()),
-                    "/init.mp4" => ("200 OK", b"INIT".to_vec()),
-                    "/blob.m4s" => {
+                    "/shared.mp4" => {
                         let range = request_text.lines()
                             .find_map(|line| line.to_ascii_lowercase().strip_prefix("range:").map(|v| v.trim().to_string()))
-                            .expect("segment request must include Range");
+                            .expect("init and media requests must include Range");
                         let body = match range.as_str() {
-                            "bytes=2-4" => b"ABC".to_vec(),
-                            "bytes=5-7" => b"DEF".to_vec(),
+                            "bytes=0-3" => b"INIT".to_vec(),
+                            "bytes=4-6" => b"ABC".to_vec(),
+                            "bytes=7-9" => b"DEF".to_vec(),
                             other => panic!("unexpected Range header: {other}"),
                         };
                         ("206 Partial Content", body)
