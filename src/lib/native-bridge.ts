@@ -111,7 +111,7 @@ export const nativeBridge = {
   invokePlugin: <T>(pluginPath: string, className: string, action: string, args: Record<string, unknown> = {}) =>
     invoke<BridgeResponse<T>>("jvm_invoke_plugin", { pluginPath, className, action, args }),
   addTorrent: (source: string) => invoke<TorrentLaunch>("torrent_add", { source }),
-  playWithMpv: (url: string, audioUrl?: string) => invoke<void>("mpv_play", { url, audioUrl }),
+  playWithMpv: (url: string, audioUrl?: string, title?: string) => invoke<void>("mpv_play", { url, audioUrl, title }),
   async searchPlugins(
     plugins: ParallelSearchPlugin[],
     query: string,
