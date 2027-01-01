@@ -14,7 +14,7 @@
         "windows": [
             {
                 "title": "Netfly",
-                "url": "https://deploy-preview-107--netflystreaming517.netlify.app/?native=1",
+                "url": "index.html",
                 "width": 1280,
                 "height": 800,
                 "minWidth": 960,
