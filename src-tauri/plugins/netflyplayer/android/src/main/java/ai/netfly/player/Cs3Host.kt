@@ -824,6 +824,7 @@ object Cs3Host {
         provider: String?,
         data: String,
         timeoutMsIn: Long = LOAD_LINKS_TIMEOUT_MS,
+        onLink: ((Map<String, Any?>) -> Unit)? = null,
     ): Map<String, Any?> {
         val timeoutMs = timeoutMsIn.coerceIn(500L, LOAD_LINKS_TIMEOUT_MS)
         val out = LinkedHashMap<String, Any?>()
@@ -833,7 +834,7 @@ object Cs3Host {
         val subs = CopyOnWriteArrayList<Any?>()
         val t0 = System.currentTimeMillis()
         val result = runIsolated(timeoutMs) {
-            loadLinksInner(context, pluginPath, className, provider, data, links, subs)
+            loadLinksInner(context, pluginPath, className, provider, data, links, subs, onLink)
         }
         if (result == null) {
             out["timeoutMs"] = timeoutMs
@@ -861,6 +862,7 @@ object Cs3Host {
         data: String,
         links: MutableList<Any?>,
         subs: MutableList<Any?>,
+        onLink: ((Map<String, Any?>) -> Unit)? = null,
     ): LinkedHashMap<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         out["stage"] = "loadLinks"
@@ -901,6 +903,14 @@ object Cs3Host {
             val linkCb: (Any?) -> Unit = { link ->
                 links.add(link)
                 logCapture(link)
+                // Stream each extractor link immediately; the JS caller can
+                // display the first source without waiting for slow siblings.
+                try {
+                    val described = describeLinks(listOf(link)).firstOrNull()
+                    if (described != null) onLink?.invoke(described)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "loadLinks partial event failed: ${t.message}")
+                }
             }
             val m = findMethod(target.javaClass, "loadLinks", 4)
                 ?: throw IllegalStateException("provider has no loadLinks(data, isCasting, subCb, cb)")
