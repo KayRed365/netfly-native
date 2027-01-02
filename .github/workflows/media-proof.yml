@@ -64,6 +64,8 @@ jobs:
             if [ "$attempt" = "3" ]; then exit 1; fi
             sleep 30
           done
+      - name: Validate extraction smoke script syntax
+        run: bash -n scripts/loadlinks_e2e.sh
       - name: End-to-end extraction
         id: e2e
         continue-on-error: true
