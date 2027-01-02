@@ -226,6 +226,7 @@ fn mpv_windows_property(pipe_name: &str, property: &str) -> Option<serde_json::V
 $ErrorActionPreference = 'Stop'
 $p = [System.IO.Pipes.NamedPipeClientStream]::new('.', '{pipe_name}', [System.IO.Pipes.PipeDirection]::InOut)
 $p.Connect(2500)
+$p.ReadTimeout = 2500
 $w = [System.IO.StreamWriter]::new($p); $w.AutoFlush = $true
 $r = [System.IO.StreamReader]::new($p)
 $w.WriteLine('{{"command":["get_property","{property}"],"request_id":71}}')
@@ -250,6 +251,7 @@ fn mpv_windows_command(pipe_name: &str, command: &str) -> bool {
 $ErrorActionPreference = 'Stop'
 $p = [System.IO.Pipes.NamedPipeClientStream]::new('.', '{pipe_name}', [System.IO.Pipes.PipeDirection]::InOut)
 $p.Connect(2500)
+$p.ReadTimeout = 2500
 $w = [System.IO.StreamWriter]::new($p); $w.AutoFlush = $true
 $r = [System.IO.StreamReader]::new($p)
 $w.WriteLine('{{"command":{command},"request_id":72}}')
