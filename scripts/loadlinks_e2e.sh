@@ -6,7 +6,7 @@
 #
 # Prints every `[extractor] host (Impl) -> url` line the bridge logs on stderr,
 # then a summary. Exit code:
-#   0  at least one direct .m3u8/.mp4 URL was emitted (reachability/playback not tested)
+#   0  at least one direct URL and one progressive extractor-link event were emitted (reachability/playback not tested)
 #   2  the chain ran but nothing playable came back (network/geo, not code)
 #   1  the bridge itself failed (missing class/method, crash) -> code to fix
 set -uo pipefail
@@ -153,6 +153,6 @@ echo "NOTE: this proves plugin search/load/loadLinks output only; it does NOT pr
 case $OVERALL in
   0) echo "LOADLINKS VERDICT: EXTRACTION PASS (direct URL emitted; reachability/playback unverified)";;
   1) echo "LOADLINKS VERDICT: BRIDGE ERROR (missing class/method / crash) - code fix required";;
-  *) echo "LOADLINKS VERDICT: NO PLAYABLE STREAM (chain ran; host unreachable from runner)";;
+  *) echo "LOADLINKS VERDICT: EXTRACTION FAIL (no direct URL or no progressive link event)";;
 esac
 exit $OVERALL
