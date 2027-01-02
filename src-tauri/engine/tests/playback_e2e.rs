@@ -315,17 +315,26 @@ async fn real_torrent_stream_is_decoded_and_seekable_in_bundled_mpv_windows() {
 
     let (seeder, seed_dir) = start_engine("playback-windows-seeder").await;
     let torrent_path = build_video_torrent_windows(&seed_dir, &video);
-    let seed = seeder.add_download(&seed_dir, torrent_path.to_str().unwrap(), None)
-        .await.expect("start Windows torrent seeder");
+    println!("[PLAYBACK_E2E_WINDOWS] seeder_add=start");
+    let seed = tokio::time::timeout(
+        Duration::from_secs(30),
+        seeder.add_download(&seed_dir, torrent_path.to_str().unwrap(), None),
+    ).await.expect("Windows seeder add timed out")
+        .expect("start Windows torrent seeder");
     assert!(wait_for(Duration::from_secs(60), || async {
         seeder.status(&seed.id).await.map(|s| s.finished).unwrap_or(false)
     }).await, "Windows seeder did not verify fixture");
     let peer = seeder.session.listen_addr().expect("seeder peer address");
+    println!("[PLAYBACK_E2E_WINDOWS] seeder_ready=true peer={peer}");
 
     let (leecher, _) = start_engine("playback-windows-leecher").await;
-    let prepared = leecher.prepare_play(torrent_path.to_str().unwrap(),
-        &req("Netfly Test", Some(1), Some(1)), None, Some(vec![peer]))
-        .await.expect("prepare Windows torrent playback");
+    println!("[PLAYBACK_E2E_WINDOWS] torrent_prepare=start");
+    let prepared = tokio::time::timeout(
+        Duration::from_secs(60),
+        leecher.prepare_play(torrent_path.to_str().unwrap(),
+            &req("Netfly Test", Some(1), Some(1)), None, Some(vec![peer])),
+    ).await.expect("Windows torrent_prepare timed out")
+        .expect("prepare Windows torrent playback");
     let PrepareOutcome::Ready { play_id, torrent_id, stream_url, file_index, .. } = prepared else {
         panic!("torrent_prepare not Ready: {prepared:?}");
     };
@@ -351,6 +360,7 @@ async fn real_torrent_stream_is_decoded_and_seekable_in_bundled_mpv_windows() {
     let pipe_name = format!("netfly-playback-e2e-{}", std::process::id());
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
     let log_path = root.join("mpv-windows-e2e.log");
+    println!("[PLAYBACK_E2E_WINDOWS] mpv_launch=start pipe={pipe_name}");
     let mut child = Command::new(&mpv)
         .args(["--no-config", "--no-terminal", "--vo=null", "--ao=null", "--hwdec=no",
             "--profile=low-latency", "--keep-open=no"])
@@ -360,6 +370,7 @@ async fn real_torrent_stream_is_decoded_and_seekable_in_bundled_mpv_windows() {
         .stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn().expect("launch bundled MPV on real torrent URL");
 
+    println!("[PLAYBACK_E2E_WINDOWS] mpv_ipc=waiting_first_frame");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut dimensions = None;
     while Instant::now() < deadline && child.try_wait().unwrap().is_none() {
