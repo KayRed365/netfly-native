@@ -59,6 +59,27 @@ fn mpv_property(socket: &std::path::Path, property: &str) -> Option<serde_json::
 }
 
 #[cfg(unix)]
+fn mpv_command(socket: &std::path::Path, command: serde_json::Value) -> bool {
+    use std::os::unix::net::UnixStream;
+    let Ok(mut stream) = UnixStream::connect(socket) else { return false };
+    if stream.set_read_timeout(Some(Duration::from_secs(2))).is_err() { return false; }
+    let request = serde_json::json!({ "command": command, "request_id": 42 });
+    if stream.write_all(format!("{}\\n", request).as_bytes()).is_err() { return false; }
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    while let Ok(n) = reader.read_line(&mut line) {
+        if n == 0 { break; }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            if value["request_id"] == 42 {
+                return value["error"] == "success";
+            }
+        }
+        line.clear();
+    }
+    false
+}
+
+#[cfg(unix)]
 fn stop_mpv(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -175,6 +196,23 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
     assert!(status.downloaded_bytes > 0, "torrent engine reports no received bytes");
     println!("[PLAYBACK_E2E] mpv_decoded={}x{} position_start={start:.3}s position_end={end:.3}s delta={:.3}s torrent_received_bytes={}",
         dimensions["w"], dimensions["h"], end - start, status.downloaded_bytes);
+
+    // Exercise an actual absolute seek through MPV IPC on the torrent-backed URL.
+    assert!(mpv_command(&socket, serde_json::json!(["seek", 8, "absolute", "exact"])),
+        "MPV rejected the seek command");
+    let seek_deadline = Instant::now() + Duration::from_secs(5);
+    let mut seek_position = None;
+    while Instant::now() < seek_deadline && mpv.try_wait().unwrap().is_none() {
+        if let Some(position) = mpv_property(&socket, "time-pos").and_then(|v| v.as_f64()) {
+            if position >= 7.5 {
+                seek_position = Some(position);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let seek_position = seek_position.expect("MPV did not reach the requested seek position");
+    println!("[PLAYBACK_E2E] seek=success target=8.000s actual={seek_position:.3}s");
 
     stop_mpv(&mut mpv);
     assert!(leecher.play_stop(&play_id).await.expect("stop PLAY session"));
