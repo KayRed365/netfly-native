@@ -46,3 +46,52 @@ jobs:
           path: torrent-playback-e2e.log
           retention-days: 14
           if-no-files-found: warn
+
+  windows-real-torrent-mpv:
+    name: "Windows: real torrent -> Range -> bundled MPV -> seek"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version | Select-Object -First 1
+      - name: Download and verify the pinned MPV bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'mpv-x86_64.7z'
+          $url = 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z'
+          $expected = 'f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "MPV SHA256 mismatch: $actual" }
+          $extract = Join-Path $env:RUNNER_TEMP 'mpv-playback-e2e'
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          & "$env:ProgramFiles/7-Zip/7z.exe" x $archive "-o$extract" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed: $LASTEXITCODE" }
+          $mpv = Get-ChildItem $extract -Filter mpv.exe -File -Recurse | Select-Object -First 1
+          if (-not $mpv) { throw 'mpv.exe missing from pinned archive' }
+          "NETFLY_MPV_PATH=$($mpv.FullName)" >> $env:GITHUB_ENV
+          "NETFLY_FFMPEG_PATH=$(Get-Command ffmpeg.exe).Source" >> $env:GITHUB_ENV
+          & $mpv.FullName --version | Select-Object -First 1
+          Write-Host "Verified pinned MPV SHA256: $actual"
+      - name: Run real BitTorrent playback through bundled Windows MPV
+        shell: pwsh
+        env:
+          NETFLY_PLAYBACK_E2E_REQUIRED: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked -p netfly-torrent-engine --manifest-path src-tauri/Cargo.toml --test playback_e2e real_torrent_stream_is_decoded_and_seekable_in_bundled_mpv_windows -- --nocapture 2>&1 | Tee-Object -FilePath torrent-playback-windows-e2e.log
+          if ($LASTEXITCODE -ne 0) { throw "Windows real-torrent playback E2E failed: $LASTEXITCODE" }
+      - name: Upload Windows playback evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: torrent-playback-windows-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: torrent-playback-windows-e2e.log
+          retention-days: 14
+          if-no-files-found: warn
