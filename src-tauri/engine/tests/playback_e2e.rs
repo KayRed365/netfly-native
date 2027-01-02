@@ -64,7 +64,7 @@ fn mpv_command(socket: &std::path::Path, command: serde_json::Value) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else { return false };
     if stream.set_read_timeout(Some(Duration::from_secs(2))).is_err() { return false; }
     let request = serde_json::json!({ "command": command, "request_id": 42 });
-    if stream.write_all(format!("{}\\n", request).as_bytes()).is_err() { return false; }
+    if stream.write_all(format!("{}\n", request).as_bytes()).is_err() { return false; }
     let mut reader = std::io::BufReader::new(stream);
     let mut line = String::new();
     while let Ok(n) = reader.read_line(&mut line) {
