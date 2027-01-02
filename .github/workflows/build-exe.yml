@@ -127,17 +127,25 @@ jobs:
             # Decode through the same loopback HTTP endpoint, not only from a local file.
             # This validates that the bundled MPV can consume the Range-capable stream.
             $mpvUrl = 'http://127.0.0.1:8765/sample.mov'
-            $mpvArgs = @('--no-config','--ytdl=no','--hwdec=no','--vo=null','--ao=null','--frames=1',"--log-file=$log",$mpvUrl)
+            $mpvArgs = @('--no-config','--ytdl=no','--hwdec=no','--vo=null','--ao=null','--frames=1','--no-osc','--no-osd-bar',"--log-file=$log",$mpvUrl)
             $mpvProcess = Start-Process -FilePath $mpv -ArgumentList $mpvArgs -PassThru -WindowStyle Hidden
-            if (-not $mpvProcess.WaitForExit(60000)) {
-              Stop-Process -Id $mpvProcess.Id -Force -ErrorAction SilentlyContinue
-              throw 'mpv loopback decode exceeded 60 seconds'
+            # MPV may keep its event loop alive after --frames=1 has rendered.
+            # The proof is the first-frame log marker, not process termination.
+            $firstFrame = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              if (Test-Path $log) {
+                $text = Get-Content $log -Raw
+                if ($text -match 'first video frame after restart shown') { $firstFrame = $true; break }
+              }
+              if ($mpvProcess.HasExited) { throw "mpv exited before first frame (code $($mpvProcess.ExitCode))" }
+              Start-Sleep -Seconds 1
             }
-            if ($mpvProcess.ExitCode -ne 0) { throw "mpv loopback decoder smoke exit code: $($mpvProcess.ExitCode)" }
+            if (-not $firstFrame) { throw 'mpv did not render a first frame within 60 seconds' }
             $text = Get-Content $log -Raw
             if ($text -notmatch 'Video\s+--vid') { throw "mpv did not report a decoded video stream: $text" }
             if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
-            Write-Host 'PASS: bundled mpv decoded one frame over loopback HTTP; HEAD 200 and Range 206 probes passed'
+            if (-not $mpvProcess.HasExited) { Stop-Process -Id $mpvProcess.Id -Force -ErrorAction SilentlyContinue }
+            Write-Host 'PASS: bundled mpv rendered its first frame over loopback HTTP; HEAD 200 and Range 206 probes passed'
           } catch {
             Write-Host '--- mpv smoke server stdout ---'
             if (Test-Path $serverOut) { Get-Content $serverOut -Raw }
