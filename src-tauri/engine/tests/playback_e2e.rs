@@ -221,6 +221,32 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
 
 
 #[cfg(windows)]
+fn mpv_ipc_powershell(script: &str) -> Option<std::process::Output> {
+    let mut child = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                break child.wait().ok()?;
+            }
+        }
+    };
+    let mut stdout = Vec::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_end(&mut stdout).ok()?;
+    }
+    Some(std::process::Output { status, stdout, stderr: Vec::new() })
+}
+
+#[cfg(windows)]
 fn mpv_windows_property(pipe_name: &str, property: &str) -> Option<serde_json::Value> {
     let script = format!(r#"
 $ErrorActionPreference = 'Stop'
@@ -238,9 +264,7 @@ while ($true) {{
 }}
 $p.Dispose()
 "#);
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdout(Stdio::piped()).stderr(Stdio::null()).output().ok()?;
+    let out = mpv_ipc_powershell(&script)?;
     if !out.status.success() { return None; }
     serde_json::from_slice(out.stdout.trim_ascii()).ok()
 }
@@ -263,10 +287,7 @@ while ($true) {{
 }}
 exit 3
 "#);
-    Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdout(Stdio::null()).stderr(Stdio::null())
-        .status().map(|s| s.success()).unwrap_or(false)
+    mpv_ipc_powershell(&script).map(|out| out.status.success()).unwrap_or(false)
 }
 
 #[cfg(windows)]
