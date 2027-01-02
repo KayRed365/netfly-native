@@ -118,11 +118,11 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
     let port = parsed.port_or_known_default().expect("stream port");
     let mut range = std::net::TcpStream::connect((host, port)).expect("connect torrent HTTP server");
     range.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(range, "GET {} HTTP/1.1\\r\\nHost: {}\\r\\nRange: bytes=32768-65535\\r\\nConnection: close\\r\\n\\r\\n",
+    write!(range, "GET {} HTTP/1.1\r\nHost: {}\r\nRange: bytes=32768-65535\r\nConnection: close\r\n\r\n",
         parsed.path(), host).unwrap();
     let mut response = Vec::new();
     range.read_to_end(&mut response).expect("read Range response");
-    let split = response.windows(4).position(|w| w == b"\\r\\n\\r\\n").expect("HTTP headers");
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n").expect("HTTP headers");
     let headers = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
     assert!(headers.starts_with("http/1.1 206"), "Range response was not 206: {headers}");
     assert!(headers.contains(&format!("content-range: bytes 32768-65535/{}", video.len())),
