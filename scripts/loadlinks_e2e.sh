@@ -45,10 +45,10 @@ bridge_call() {
 jget() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); r=d.get('result') or {}; print(eval(sys.argv[2]))" "$1" "$2" 2>/dev/null; }
 
 linkage_in() {
-  # $1 = response json, $2 = stderr file. Prints the offending line if any.
+  # $1 = response JSON. Bridge stderr is shared for the persistent JVM.
   local hit
   hit="$(printf '%s' "$1" | grep -oE "($LINKAGE_RE)[^\"]{0,200}" | head -n1)"
-  [ -z "$hit" ] && hit="$(grep -oE "($LINKAGE_RE).{0,200}" "$2" 2>/dev/null | head -n1)"
+  [ -z "$hit" ] && hit="$(grep -oE "($LINKAGE_RE).{0,200}" "$WORK/bridge.stderr" 2>/dev/null | head -n1)"
   printf '%s' "$hit"
 }
 
@@ -87,7 +87,7 @@ PY
   R2="$RESPONSE"
   echo "  [timing] load: $(( $(date +%s%3N) - T0 ))ms"
   echo "  [2] load() -> kind=$(jget "$R2" "r.get('kind')")  episodes=$(jget "$R2" "r.get('episodeCount')")  title=$(jget "$R2" "r.get('title')")"
-  LK="$(linkage_in "$R2" "$WORK/$NAME.load.stderr")"
+  LK="$(linkage_in "$R2")"
   [ -n "$LK" ] && { echo "      BRIDGE LINKAGE ERROR in load(): $LK"; OVERALL=1; continue; }
   MISS="$(jget "$R2" "r.get('missingClass')")"
   [ -n "$MISS" ] && [ "$MISS" != "None" ] && { echo "      MISSING CLASS: $MISS"; OVERALL=1; continue; }
@@ -119,7 +119,7 @@ if r.get('error'): print(f"      error: {r.get('error')}")
 open('/tmp/ll_direct','w').write(str(len(direct)))
 open('/tmp/ll_missing','w').write('1' if r.get('missingClass') else '0')
 PY
-  LK3="$(linkage_in "$R3" "$WORK/$NAME.links.stderr")"
+  LK3="$(linkage_in "$R3")"
   if [ -n "$LK3" ]; then
     echo "      BRIDGE LINKAGE ERROR in loadLinks(): $LK3"
     OVERALL=1
