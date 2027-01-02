@@ -14,6 +14,11 @@ adb logcat -c >/dev/null 2>&1 || true
 adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 LOGCAT_PID=$!
 stop_logcat() {
+  if [ -n "${FIXTURE_PID:-}" ]; then
+    kill "$FIXTURE_PID" 2>/dev/null || true
+    wait "$FIXTURE_PID" 2>/dev/null || true
+    FIXTURE_PID=""
+  fi
   if [ -n "${LOGCAT_PID:-}" ]; then
     kill "$LOGCAT_PID" 2>/dev/null || true
     wait "$LOGCAT_PID" 2>/dev/null || true
