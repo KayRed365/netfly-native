@@ -15,16 +15,7 @@ adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 LOGCAT_PID=$!
 stop_logcat() {
   if [ -n "${FIXTURE_PID:-}" ]; then
-    if [ -n "${NETFLY_TORRENT_ENGINE_LOG:-}" ]; then
-    sleep 2
-    if ! grep -Eq '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=[1-9][0-9]*' "$NETFLY_TORRENT_ENGINE_LOG"; then
-      echo "::error::ExoPlayer did not cause the real librqbit leecher to receive torrent bytes"
-      cat "$NETFLY_TORRENT_ENGINE_LOG"
-      exit 1
-    fi
-    grep '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=' "$NETFLY_TORRENT_ENGINE_LOG" | tail -n 5
-  fi
-  kill "$FIXTURE_PID" 2>/dev/null || true
+    kill "$FIXTURE_PID" 2>/dev/null || true
     wait "$FIXTURE_PID" 2>/dev/null || true
     FIXTURE_PID=""
   fi
@@ -162,6 +153,15 @@ if [ -n "${NETFLY_PLAYER_TEST_APK:-}" ]; then
     echo "::error::No first-frame/progress/seek evidence in instrumentation output"
     exit 1
   }
+  if [ -n "${NETFLY_TORRENT_ENGINE_LOG:-}" ]; then
+    sleep 2
+    if ! grep -Eq '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=[1-9][0-9]*' "$NETFLY_TORRENT_ENGINE_LOG"; then
+      echo "::error::ExoPlayer did not cause the real librqbit leecher to receive torrent bytes"
+      cat "$NETFLY_TORRENT_ENGINE_LOG"
+      exit 1
+    fi
+    grep '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=' "$NETFLY_TORRENT_ENGINE_LOG" | tail -n 5
+  fi
   kill "$FIXTURE_PID" 2>/dev/null || true
   echo "ANDROID NATIVE EXOPLAYER RENDER + PROGRESS + SEEK: PASS"
 fi
