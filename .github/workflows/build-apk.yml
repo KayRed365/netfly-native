@@ -279,6 +279,39 @@ jobs:
           if failed:
               raise SystemExit(1)
           PY
+      - name: Verify loopback cleartext policy inside the built APK
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for apk in out/*.apk; do
+            echo "=== Android network policy: $apk ==="
+            aapt2 dump xmltree "$apk" AndroidManifest.xml > /tmp/netfly-manifest.xml
+            grep -q 'networkSecurityConfig' /tmp/netfly-manifest.xml || { echo "networkSecurityConfig missing from APK manifest"; exit 1; }
+            grep -q 'usesCleartextTraffic' /tmp/netfly-manifest.xml || { echo "usesCleartextTraffic attribute missing"; exit 1; }
+            echo "=== APK resource inventory ==="
+            SECURITY_XML="$(python3 - "$apk" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    for name in apk.namelist():
+        if name.startswith("res/") and name.endswith(".xml"):
+            data = apk.read(name)
+            if all(marker in data for marker in (b"127.0.0.1", b"localhost", b"cleartextTrafficPermitted", b"base-config", b"domain-config")):
+                print(name)
+                break
+    else:
+        raise SystemExit("compiled loopback network-security XML not found in APK")
+PY
+)"
+            echo "Compiled network security resource: $SECURITY_XML"
+            aapt2 dump xmltree "$apk" "$SECURITY_XML" > /tmp/netfly-network-security.xml
+            grep -q '127.0.0.1' /tmp/netfly-network-security.xml || { echo "127.0.0.1 loopback exception missing from compiled APK"; exit 1; }
+            grep -q 'localhost' /tmp/netfly-network-security.xml || { echo "localhost exception missing from compiled APK"; exit 1; }
+            grep -q 'cleartextTrafficPermitted' /tmp/netfly-network-security.xml || { echo "cleartext policy missing from compiled APK"; exit 1; }
+            grep -A6 'E: base-config' /tmp/netfly-network-security.xml | grep -Eq 'cleartextTrafficPermitted.*(false|0x0)' || { echo "base-config cleartext=false missing"; cat /tmp/netfly-network-security.xml; exit 1; }
+            grep -A8 'E: domain-config' /tmp/netfly-network-security.xml | grep -Eq 'cleartextTrafficPermitted.*(true|0xffffffff)' || { echo "loopback domain-config cleartext=true missing"; cat /tmp/netfly-network-security.xml; exit 1; }
+            echo "PASS: manifest references network security config; compiled config limits cleartext to loopback"
+          done
       - name: Prove the APK is signed and not empty
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
         shell: bash

@@ -57,6 +57,107 @@ jobs:
         shell: bash
         run: npm install 2>&1 | tee -a exe.log
 
+      - name: Bundle portable mpv for native torrent playback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'mpv-x86_64.7z'
+          $url = 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z'
+          $expectedSha256 = 'f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actualSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "mpv archive SHA256 mismatch: $actualSha256"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'mpv-extract'
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          if (-not (Test-Path $sevenZip)) { throw "7-Zip not found: $sevenZip" }
+          & $sevenZip x $archive "-o$extract" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed: $LASTEXITCODE" }
+          $mpv = Get-ChildItem -Path $extract -Filter 'mpv.exe' -File -Recurse | Select-Object -First 1
+          if (-not $mpv) { throw 'mpv.exe missing from the pinned upstream archive' }
+          $destination = Join-Path (Get-Location) 'src-tauri/resources/mpv'
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item -Path (Join-Path $mpv.Directory.FullName '*') -Destination $destination -Recurse -Force
+          if (-not (Test-Path (Join-Path $destination 'mpv.exe'))) { throw 'mpv.exe was not copied to Tauri resources' }
+          & (Join-Path $destination 'mpv.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled mpv --version failed' }
+          Write-Host "Bundled mpv SHA256: $expectedSha256"
+          
+      - name: mpv decoder + loopback Range smoke (first frame)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'mpv-loopback-smoke'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          $sample = Join-Path $smokeDir 'sample.mov'
+          $ProgressPreference = 'SilentlyContinue'
+          # Never let an upstream fixture download hold the Windows runner indefinitely.
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/sitkevij/test-media/master/media/tos-6705k-h264-yuv420p-1920x800-24fps-mp3-44100s.mov' -OutFile $sample -TimeoutSec 60
+          if ((Get-Item $sample).Length -lt 100000) { throw 'MP4 smoke sample is unexpectedly small' }
+          $bytes = [System.IO.File]::ReadAllBytes($sample)
+          if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
+          $serverOut = Join-Path $smokeDir 'http.stdout.log'
+          $serverErr = Join-Path $smokeDir 'http.stderr.log'
+          $serverScript = (Resolve-Path 'scripts/mpv_smoke_server.py').Path
+          $serverJob = Start-Job -ArgumentList $serverScript,$sample,$serverOut,$serverErr -ScriptBlock {
+            param($scriptPath,$filePath,$stdoutPath,$stderrPath)
+            & python $scriptPath --file $filePath --bind 127.0.0.1 --port 8765 *> $stdoutPath
+          }
+          $proxyNames = @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy')
+          $savedProxy = @{}
+          foreach ($name in $proxyNames) { $savedProxy[$name] = [Environment]::GetEnvironmentVariable($name, 'Process'); [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+          $env:NO_PROXY = '*'
+          $env:no_proxy = '*'
+          $mpv = Join-Path (Get-Location) 'src-tauri/resources/mpv/mpv.exe'
+          $log = Join-Path $smokeDir 'mpv.log'
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 20; $i++) {
+              if ($serverJob.State -ne 'Running' -and $serverJob.State -ne 'NotStarted') { throw "Local HTTP server job exited early ($($serverJob.State)): $(Get-Content $serverOut -Raw) $(Get-Content $serverErr -Raw)" }
+              if (Test-NetConnection -ComputerName 127.0.0.1 -Port 8765 -InformationLevel Quiet) { $ready = $true; break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $ready) { throw "Local HTTP smoke server did not start: $(Get-Content $serverErr -Raw)" }
+            $probe = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/sample.mov' -Method Head -UseBasicParsing
+            if ($probe.StatusCode -ne 200) { throw "Local HTTP HEAD returned $($probe.StatusCode)" }
+            $rangeProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/sample.mov' -Method Get -Headers @{ Range = 'bytes=0-1' } -UseBasicParsing
+            if ($rangeProbe.StatusCode -ne 206) { throw "Local HTTP Range returned $($rangeProbe.StatusCode), expected 206" }
+            # Decode through the same loopback HTTP endpoint, not only from a local file.
+            # This validates that the bundled MPV can consume the Range-capable stream.
+            $mpvUrl = 'http://127.0.0.1:8765/sample.mov'
+            $mpvArgs = @('--no-config','--ytdl=no','--hwdec=no','--vo=null','--ao=null','--frames=1','--no-osc','--no-osd-bar',"--log-file=$log",$mpvUrl)
+            $mpvProcess = Start-Process -FilePath $mpv -ArgumentList $mpvArgs -PassThru -WindowStyle Hidden
+            # MPV may keep its event loop alive after --frames=1 has rendered.
+            # The proof is the first-frame log marker, not process termination.
+            $firstFrame = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              if (Test-Path $log) {
+                $text = Get-Content $log -Raw
+                if ($text -match 'first video frame after restart shown') { $firstFrame = $true; break }
+              }
+              if ($mpvProcess.HasExited) { throw "mpv exited before first frame (code $($mpvProcess.ExitCode))" }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $firstFrame) { throw 'mpv did not render a first frame within 60 seconds' }
+            $text = Get-Content $log -Raw
+            if ($text -notmatch 'Video\s+--vid') { throw "mpv did not report a decoded video stream: $text" }
+            if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
+            if (-not $mpvProcess.HasExited) { Stop-Process -Id $mpvProcess.Id -Force -ErrorAction SilentlyContinue }
+            Write-Host 'PASS: bundled mpv rendered its first frame over loopback HTTP; HEAD 200 and Range 206 probes passed'
+          } catch {
+            Write-Host '--- mpv smoke server stdout ---'
+            if (Test-Path $serverOut) { Get-Content $serverOut -Raw }
+            Write-Host '--- mpv smoke server stderr ---'
+            if (Test-Path $serverErr) { Get-Content $serverErr -Raw }
+            Write-Host '--- mpv smoke log ---'
+            if (Test-Path $log) { Get-Content $log -Raw }
+            throw
+          } finally {
+            if ($serverJob) { Stop-Job $serverJob -ErrorAction SilentlyContinue; Remove-Job $serverJob -Force -ErrorAction SilentlyContinue }
+            foreach ($name in $proxyNames) { [Environment]::SetEnvironmentVariable($name, $savedProxy[$name], 'Process') }
+          }
       - name: Build and bundle JVM bridge with compact JRE 21
         shell: bash
         run: |
@@ -167,28 +268,43 @@ jobs:
           ls out/*.msi >/dev/null 2>&1 || { echo 'MSI missing'; exit 1; }
           echo "=== collect OK ===" | tee -a exe.log
 
-      # Preuve que le pont JVM et le JRE compact sont REELLEMENT dans
-      # l'installateur. Un MSI sans eux pese ~5 Mo ; avec le JRE jlink il
-      # depasse largement 25 Mo. Sans ce controle, un MSI "vert" pouvait
-      # etre publie alors que l'app repondait "jvm-bridge.jar not found"
-      # sur la machine de l'utilisateur.
-      - name: Verify the installer really embeds the JVM runtime
-        shell: bash
+      # Verify the actual MSI payload by performing an administrative
+      # extraction. 7z's MSI table listing does not reliably expose files
+      # stored inside embedded cabinets, so a textual path grep can report
+      # false negatives even when the payload is present.
+      - name: Verify the installer embeds JVM and MPV payloads
+        shell: pwsh
         run: |
-          set -o pipefail
-          {
-            echo "=== STEP: verify bundled runtime size ==="
-            MSI="$(ls out/*.msi | head -n1)"
-            SIZE=$(wc -c < "$MSI")
-            echo "installer: $MSI  bytes: $SIZE"
-            if [ "$SIZE" -lt 25000000 ]; then
-              echo "FAIL: the MSI is smaller than 25 MB, the compact JRE is not inside."
-              echo "      resources/ listing:"
-              ls -la src-tauri/resources || true
-              exit 1
-            fi
-            echo "OK: installer embeds the JVM runtime."
-          } 2>&1 | tee -a exe.log
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem out -Filter '*.msi' -File | Select-Object -First 1
+          if (-not $msi) { throw 'MSI artifact missing from out/' }
+          Write-Host "Installer: $($msi.FullName) ($($msi.Length) bytes)"
+          if ($msi.Length -lt 25000000) {
+            throw 'MSI is unexpectedly small; compact JVM runtime may be absent.'
+          }
+
+          $extract = Join-Path $env:RUNNER_TEMP 'netfly-msi-admin-extract'
+          Remove-Item -Recurse -Force $extract -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          $msiArgs = @('/a', $msi.FullName, '/qn', "TARGETDIR=$extract")
+          $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "MSI administrative extraction failed with exit code $($proc.ExitCode)"
+          }
+
+          $mpv = Get-ChildItem -Path $extract -Filter 'mpv.exe' -File -Recurse | Select-Object -First 1
+          $jar = Get-ChildItem -Path $extract -Filter 'jvm-bridge.jar' -File -Recurse | Select-Object -First 1
+          $java = Get-ChildItem -Path $extract -Filter 'java.exe' -File -Recurse | Where-Object { $_.FullName -match '[\\/]jre[\\/]bin[\\/]java[.]exe$' } | Select-Object -First 1
+          if (-not $mpv) {
+            Get-ChildItem -Path $extract -Recurse -File | Select-Object -First 80 -ExpandProperty FullName
+            throw 'mpv.exe is absent from the extracted MSI payload.'
+          }
+          if (-not $jar) { throw 'jvm-bridge.jar is absent from the extracted MSI payload.' }
+          if (-not $java) { throw 'Bundled JRE bin/java.exe is absent from the extracted MSI payload.' }
+          Write-Host "PASS: MSI contains MPV: $($mpv.FullName)"
+          Write-Host "PASS: MSI contains JVM bridge: $($jar.FullName)"
+          Write-Host "PASS: MSI contains compact JRE: $($java.FullName)"
+          "MSI payload verified: MPV + JVM bridge + JRE" | Tee-Object -FilePath exe.log -Append
 
       - name: Build latest.json
         if: github.ref == 'refs/heads/main'

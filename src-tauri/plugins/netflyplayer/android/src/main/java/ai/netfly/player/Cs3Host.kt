@@ -756,7 +756,13 @@ object Cs3Host {
     }
 
     /** Port de ParallelPluginSearch : un futur par plugin, timeout par plugin. */
-    fun searchMany(context: Context, pluginsJson: String, query: String, timeoutMsIn: Long): Map<String, Any?> = runBlocking {
+    fun searchMany(
+        context: Context,
+        pluginsJson: String,
+        query: String,
+        timeoutMsIn: Long,
+        onPluginResult: ((Map<String, Any?>) -> Unit)? = null,
+    ): Map<String, Any?> = runBlocking {
         val t0 = System.currentTimeMillis()
         val timeoutMs = timeoutMsIn.coerceIn(500L, 30_000L)
         val arr = JSONArray(pluginsJson)
@@ -766,13 +772,20 @@ object Cs3Host {
             async(Dispatchers.IO) {
                 // Start the per-plugin timeout only after a slot is acquired:
                 // waiting in the queue must not be reported as a plugin timeout.
-                searchSemaphore.withPermit {
+                val result = searchSemaphore.withPermit {
                     withTimeoutOrNull(timeoutMs) { searchOne(context, p, query, timeoutMs) }
                         ?: linkedMapOf<String, Any?>(
                             "ok" to false, "stage" to "timeout", "plugin" to p.optString("name"),
                             "query" to query, "timeoutMs" to timeoutMs, "results" to emptyList<Any>(),
                         )
                 }
+                // Stream each provider result as soon as it finishes. The PWA
+                // can start loadLinks for this provider while other searches
+                // are still running; the semaphore remains the global bound.
+                try { onPluginResult?.invoke(result) } catch (t: Throwable) {
+                    Log.w(TAG, "search event failed for ${result["plugin"]}: ${t.message}")
+                }
+                result
             }
         }.awaitAll()
         val all = ArrayList<LinkedHashMap<String, Any?>>()

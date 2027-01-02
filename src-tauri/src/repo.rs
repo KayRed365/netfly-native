@@ -692,11 +692,12 @@ pub async fn repo_install_all(
     languages: Vec<String>,
     types: Vec<MediaKind>,
     force: Option<bool>,
+    selected_names: Option<Vec<String>>,
 ) -> Result<Vec<PluginDescriptor>, String> {
     let _operation = state.operation_lock.lock().await;
     let client = http_client()?;
     let cache_path = state.cache_path();
-    let plugins = resolve_repo_cached(
+    let mut plugins = resolve_repo_cached(
         &client,
         &cache_path,
         &repo_url,
@@ -705,6 +706,18 @@ pub async fn repo_install_all(
         force.unwrap_or(false),
     )
     .await?;
+    // Install only providers selected for a title search when requested.
+    // Omitting selected_names keeps the explicit full-install behavior.
+    if let Some(names) = selected_names {
+        let wanted: std::collections::HashSet<String> = names.into_iter().collect();
+        let before = plugins.len();
+        plugins.retain(|plugin| wanted.contains(&plugin.name));
+        log::info!(
+            "[plugins] installation ciblée {}/{} plugin(s) pour {repo_url}",
+            plugins.len(),
+            before
+        );
+    }
     let total = plugins.len();
     let plugins_dir = state.plugins_dir.clone();
     let manifest_path = state.manifest_path();
@@ -815,6 +828,15 @@ pub async fn repo_install_all(
     }
     if !failed_plugins.is_empty() {
         let preview = failed_plugins.iter().take(5).cloned().collect::<Vec<_>>().join("; ");
+        // GramFlix still exposes its manifest, but its .cs3 archive URLs are
+        // stale and return HTTP 404. Promote that specific failure to a hard
+        // error so the PWA can disable/remove the dead repo automatically.
+        // Other repositories keep the normal partial-success behavior.
+        if repo_url.to_ascii_lowercase().contains("/gramflix/")
+            && failed_plugins.iter().any(|failure| failure.contains("404"))
+        {
+            return Err(format!("GramFlix archive HTTP 404; repository should be disabled: {preview}"));
+        }
         // A repository may contain stale plugin URLs while the rest of its
         // plugins install correctly. Keep the successful files and return a
         // successful command result; individual failures have already been
