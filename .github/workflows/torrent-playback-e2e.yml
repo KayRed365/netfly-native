@@ -93,6 +93,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: torrent-playback-windows-e2e-${{ github.run_id }}-${{ github.run_attempt }}
-          path: torrent-playback-windows-e2e.log
+          path: |
+            torrent-playback-windows-e2e.log
+            **/mpv-windows-e2e.log
           retention-days: 14
           if-no-files-found: warn
