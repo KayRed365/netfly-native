@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use librqbit_sha1_wrapper::{ISha1, Sha1};
 use netfly_torrent_engine::PrepareOutcome;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -113,12 +113,21 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
     assert_eq!(file_index, 0);
 
     // Verify a non-zero Range request against the actual torrent HTTP server.
-    let client = reqwest::Client::new();
-    let range = client.get(&stream_url).header("Range", "bytes=32768-65535")
-        .send().await.expect("request torrent Range");
-    assert_eq!(range.status(), reqwest::StatusCode::PARTIAL_CONTENT);
-    assert_eq!(range.headers().get("content-range").unwrap(), format!("bytes 32768-65535/{}", video.len()));
-    assert_eq!(range.bytes().await.unwrap().len(), 32768);
+    let parsed = url::Url::parse(&stream_url).expect("parse stream URL");
+    let host = parsed.host_str().expect("stream host");
+    let port = parsed.port_or_known_default().expect("stream port");
+    let mut range = std::net::TcpStream::connect((host, port)).expect("connect torrent HTTP server");
+    range.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(range, "GET {} HTTP/1.1\\r\\nHost: {}\\r\\nRange: bytes=32768-65535\\r\\nConnection: close\\r\\n\\r\\n",
+        parsed.path(), host).unwrap();
+    let mut response = Vec::new();
+    range.read_to_end(&mut response).expect("read Range response");
+    let split = response.windows(4).position(|w| w == b"\\r\\n\\r\\n").expect("HTTP headers");
+    let headers = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+    assert!(headers.starts_with("http/1.1 206"), "Range response was not 206: {headers}");
+    assert!(headers.contains(&format!("content-range: bytes 32768-65535/{}", video.len())),
+        "wrong Content-Range: {headers}");
+    assert_eq!(response.len() - split - 4, 32768, "wrong Range body length");
 
     let socket = root.join("mpv-ipc.sock");
     let mut mpv = Command::new("mpv")
