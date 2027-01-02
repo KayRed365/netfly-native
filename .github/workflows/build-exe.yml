@@ -268,35 +268,43 @@ jobs:
           ls out/*.msi >/dev/null 2>&1 || { echo 'MSI missing'; exit 1; }
           echo "=== collect OK ===" | tee -a exe.log
 
-      # Preuve que le pont JVM et le JRE compact sont REELLEMENT dans
-      # l'installateur. Un MSI sans eux pese ~5 Mo ; avec le JRE jlink il
-      # depasse largement 25 Mo. Sans ce controle, un MSI "vert" pouvait
-      # etre publie alors que l'app repondait "jvm-bridge.jar not found"
-      # sur la machine de l'utilisateur.
-      - name: Verify the installer really embeds the JVM runtime
-        shell: bash
+      # Verify the actual MSI payload by performing an administrative
+      # extraction. 7z's MSI table listing does not reliably expose files
+      # stored inside embedded cabinets, so a textual path grep can report
+      # false negatives even when the payload is present.
+      - name: Verify the installer embeds JVM and MPV payloads
+        shell: pwsh
         run: |
-          set -o pipefail
-          {
-            echo "=== STEP: verify bundled runtime size ==="
-            MSI="$(ls out/*.msi | head -n1)"
-            SIZE=$(wc -c < "$MSI")
-            echo "installer: $MSI  bytes: $SIZE"
-            if [ "$SIZE" -lt 25000000 ]; then
-              echo "FAIL: the MSI is smaller than 25 MB, the compact JRE is not inside."
-              echo "      resources/ listing:"
-              ls -la src-tauri/resources || true
-              exit 1
-            fi
-            echo "OK: installer embeds the JVM runtime."
-            7z l "$MSI" > /tmp/netfly-msi-files.txt
-            if ! grep -Eiq 'resources[/\\]+mpv[/\\]+mpv[.]exe' /tmp/netfly-msi-files.txt; then
-              echo "FAIL: bundled mpv.exe is missing from the MSI resources."
-              grep -Ei 'mpv|resources' /tmp/netfly-msi-files.txt | tail -40 || true
-              exit 1
-            fi
-            echo "OK: installer embeds resources/mpv/mpv.exe."
-          } 2>&1 | tee -a exe.log
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem out -Filter '*.msi' -File | Select-Object -First 1
+          if (-not $msi) { throw 'MSI artifact missing from out/' }
+          Write-Host "Installer: $($msi.FullName) ($($msi.Length) bytes)"
+          if ($msi.Length -lt 25000000) {
+            throw 'MSI is unexpectedly small; compact JVM runtime may be absent.'
+          }
+
+          $extract = Join-Path $env:RUNNER_TEMP 'netfly-msi-admin-extract'
+          Remove-Item -Recurse -Force $extract -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          $args = @('/a', $msi.FullName, '/qn', "TARGETDIR=$extract")
+          $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $args -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "MSI administrative extraction failed with exit code $($proc.ExitCode)"
+          }
+
+          $mpv = Get-ChildItem -Path $extract -Filter 'mpv.exe' -File -Recurse | Select-Object -First 1
+          $jar = Get-ChildItem -Path $extract -Filter 'jvm-bridge.jar' -File -Recurse | Select-Object -First 1
+          $java = Get-ChildItem -Path $extract -Filter 'java.exe' -File -Recurse | Where-Object { $_.FullName -match '[\\/]jre[\\/]bin[\\/]java[.]exe$' } | Select-Object -First 1
+          if (-not $mpv) {
+            Get-ChildItem -Path $extract -Recurse -File | Select-Object -First 80 -ExpandProperty FullName
+            throw 'mpv.exe is absent from the extracted MSI payload.'
+          }
+          if (-not $jar) { throw 'jvm-bridge.jar is absent from the extracted MSI payload.' }
+          if (-not $java) { throw 'Bundled JRE bin/java.exe is absent from the extracted MSI payload.' }
+          Write-Host "PASS: MSI contains MPV: $($mpv.FullName)"
+          Write-Host "PASS: MSI contains JVM bridge: $($jar.FullName)"
+          Write-Host "PASS: MSI contains compact JRE: $($java.FullName)"
+          "MSI payload verified: MPV + JVM bridge + JRE" | Tee-Object -FilePath exe.log -Append
 
       - name: Build latest.json
         if: github.ref == 'refs/heads/main'
