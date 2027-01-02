@@ -286,7 +286,7 @@ jobs:
           set -euo pipefail
           for apk in out/*.apk; do
             echo "=== Android network policy: $apk ==="
-            aapt2 dump xmltree "$apk" --file AndroidManifest.xml > /tmp/netfly-manifest.xml
+            aapt2 dump xmltree "$apk" AndroidManifest.xml > /tmp/netfly-manifest.xml
             grep -q 'networkSecurityConfig' /tmp/netfly-manifest.xml || { echo "networkSecurityConfig missing from APK manifest"; exit 1; }
             grep -q 'usesCleartextTraffic' /tmp/netfly-manifest.xml || { echo "usesCleartextTraffic attribute missing"; exit 1; }
             echo "=== APK resource inventory ==="
@@ -304,7 +304,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
 PY
 )"
             echo "Compiled network security resource: $SECURITY_XML"
-            aapt2 dump xmltree "$apk" --file "$SECURITY_XML" > /tmp/netfly-network-security.xml
+            aapt2 dump xmltree "$apk" "$SECURITY_XML" > /tmp/netfly-network-security.xml
             grep -q '127.0.0.1' /tmp/netfly-network-security.xml || { echo "127.0.0.1 loopback exception missing from compiled APK"; exit 1; }
             grep -q 'localhost' /tmp/netfly-network-security.xml || { echo "localhost exception missing from compiled APK"; exit 1; }
             grep -q 'cleartextTrafficPermitted' /tmp/netfly-network-security.xml || { echo "cleartext policy missing from compiled APK"; exit 1; }
