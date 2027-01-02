@@ -1,0 +1,157 @@
+//! End-to-end proof: real librqbit peer transfer -> Netfly Range stream -> MPV decode.
+//! This test intentionally uses a valid generated MP4, not arbitrary fixture bytes.
+mod common;
+
+use common::*;
+use librqbit_sha1_wrapper::{ISha1, Sha1};
+use netfly_torrent_engine::PrepareOutcome;
+use std::io::{Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn build_video_torrent(dir: &std::path::Path, video: &[u8]) -> std::path::PathBuf {
+    const PIECE: usize = 16 * 1024;
+    let mut pieces = Vec::new();
+    for chunk in video.chunks(PIECE) {
+        let mut hash = Sha1::new();
+        hash.update(chunk);
+        pieces.extend_from_slice(&hash.finish());
+    }
+    let name = b"Netfly.Test.S01E01.mp4";
+    let info = benc_dict(&[
+        (b"length".to_vec(), benc_int(video.len() as i64)),
+        (b"name".to_vec(), benc_bytes(name)),
+        (b"piece length".to_vec(), benc_int(PIECE as i64)),
+        (b"pieces".to_vec(), benc_bytes(&pieces)),
+    ]);
+    let torrent = benc_dict(&[
+        (b"announce".to_vec(), benc_bytes(b"http://127.0.0.1:1/announce")),
+        (b"info".to_vec(), info),
+    ]);
+    let path = dir.join("netfly-playback-test.torrent");
+    std::fs::write(&path, torrent).expect("write torrent metadata");
+    std::fs::create_dir_all(dir.join("Downloads")).expect("create seeder directory");
+    std::fs::write(dir.join("Downloads").join("Netfly.Test.S01E01.mp4"), video)
+        .expect("write seeder video");
+    path
+}
+
+#[cfg(unix)]
+fn mpv_property(socket: &std::path::Path, property: &str) -> Option<serde_json::Value> {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(socket).ok()?;
+    stream.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+    let request = serde_json::json!({
+        "command": ["get_property", property],
+        "request_id": 41
+    });
+    stream.write_all(format!("{}\n", request).as_bytes()).ok()?;
+    let mut reader = std::io::BufReader::new(stream);
+    let mut line = String::new();
+    while reader.read_line(&mut line).ok()? > 0 {
+        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+        if value["request_id"] == 41 && value["error"] == "success" {
+            return Some(value["data"].clone());
+        }
+        line.clear();
+    }
+    None
+}
+
+#[cfg(unix)]
+fn stop_mpv(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
+    for tool in ["ffmpeg", "mpv"] {
+        assert!(
+            Command::new(tool).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false),
+            "{tool} is required by the playback E2E workflow"
+        );
+    }
+
+    let root = temp_dir("playback-e2e");
+    let source_video = root.join("source.mp4");
+    let generated = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=size=640x360:rate=24", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=48000", "-t", "12", "-c:v", "libx264",
+            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-movflags", "+faststart"])
+        .arg(&source_video)
+        .status()
+        .expect("run ffmpeg");
+    assert!(generated.success(), "ffmpeg failed to generate valid H.264/AAC MP4");
+    let video = std::fs::read(&source_video).expect("read generated MP4");
+    assert!(video.len() > 100_000, "fixture unexpectedly small");
+
+    // Real seeder and real leecher, connected as BitTorrent peers on loopback.
+    let (seeder, seed_dir) = start_engine("playback-seeder").await;
+    let torrent_path = build_video_torrent(&seed_dir, &video);
+    let seed = seeder.add_download(&seed_dir, torrent_path.to_str().unwrap(), None)
+        .await.expect("start real torrent seeder");
+    let seeded = wait_for(Duration::from_secs(60), || async {
+        seeder.status(&seed.id).await.map(|s| s.finished).unwrap_or(false)
+    }).await;
+    assert!(seeded, "local BitTorrent seeder did not verify its source file");
+    let peer = seeder.session.listen_addr().expect("seeder listen address");
+
+    let (leecher, _) = start_engine("playback-leecher").await;
+    let prepared = leecher.prepare_play(
+        torrent_path.to_str().unwrap(),
+        &req("Netfly Test", Some(1), Some(1)),
+        None,
+        Some(vec![peer]),
+    ).await.expect("prepare real torrent playback");
+    let PrepareOutcome::Ready { play_id, torrent_id, stream_url, file_index, .. } = prepared else {
+        panic!("torrent_prepare did not return Ready: {prepared:?}");
+    };
+    assert_eq!(file_index, 0);
+
+    // Verify a non-zero Range request against the actual torrent HTTP server.
+    let client = reqwest::Client::new();
+    let range = client.get(&stream_url).header("Range", "bytes=32768-65535")
+        .send().await.expect("request torrent Range");
+    assert_eq!(range.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(range.headers().get("content-range").unwrap(), format!("bytes 32768-65535/{}", video.len()));
+    assert_eq!(range.bytes().await.unwrap().len(), 32768);
+
+    let socket = root.join("mpv-ipc.sock");
+    let mut mpv = Command::new("mpv")
+        .args(["--no-config", "--no-terminal", "--vo=null", "--ao=null",
+            "--hwdec=no", "--profile=low-latency", "--keep-open=no"])
+        .arg(format!("--input-ipc-server={}", socket.display()))
+        .arg(&stream_url)
+        .stdout(Stdio::null()).stderr(Stdio::piped())
+        .spawn().expect("launch MPV against the real torrent stream");
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut dimensions = None;
+    while Instant::now() < deadline && mpv.try_wait().unwrap().is_none() {
+        if let Some(params) = mpv_property(&socket, "video-params") {
+            if params["w"].as_u64().unwrap_or(0) >= 320 && params["h"].as_u64().unwrap_or(0) >= 180 {
+                dimensions = Some(params);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let dimensions = dimensions.unwrap_or_else(|| {
+        let stderr = mpv.stderr.take().map(|mut s| { let mut b=String::new(); let _=s.read_to_string(&mut b); b }).unwrap_or_default();
+        stop_mpv(&mut mpv);
+        panic!("MPV never exposed decoded video parameters. stderr={stderr}");
+    });
+    let start = mpv_property(&socket, "time-pos").and_then(|v| v.as_f64()).expect("MPV time-pos after decode");
+    std::thread::sleep(Duration::from_secs(3));
+    let end = mpv_property(&socket, "time-pos").and_then(|v| v.as_f64()).expect("MPV time-pos after 3s");
+    assert!(end - start >= 2.0, "MPV did not advance: start={start}, end={end}");
+    assert!(dimensions["w"].as_u64().unwrap() > 0 && dimensions["h"].as_u64().unwrap() > 0);
+
+    stop_mpv(&mut mpv);
+    assert!(leecher.play_stop(&play_id).await.expect("stop PLAY session"));
+    let _ = std::fs::remove_dir_all(root);
+}
