@@ -168,12 +168,14 @@ jobs:
         run: |
           set -euo pipefail
           cd src-tauri/gen/android
-          ./gradlew projects | tee "$GITHUB_WORKSPACE/android-gradle-projects.txt"
-          TASK="$(./gradlew tasks --all | awk '/assembleDebugAndroidTest/ {print $1; exit}')"
-          if [ -z "$TASK" ]; then
-            echo "::error::No assembleDebugAndroidTest task found; plugin instrumentation source set is not wired."
+          PROJECTS="$(./gradlew projects --console=plain | tee "$GITHUB_WORKSPACE/android-gradle-projects.txt")"
+          PROJECT="$(printf '%s\n' "$PROJECTS" | sed -n "s/.*Project '\(:[^']*netflyplayer[^']*\)'.*/\1/p" | head -n 1)"
+          if [ -z "$PROJECT" ]; then
+            echo "::error::Netfly player Android Gradle module not found."
+            cat "$GITHUB_WORKSPACE/android-gradle-projects.txt"
             exit 1
           fi
+          TASK="$PROJECT:assembleDebugAndroidTest"
           echo "Instrumentation Gradle task: $TASK"
           ./gradlew "$TASK"
           TEST_APK="$(find . -path '*/build/outputs/apk/androidTest/*/*.apk' -type f | head -n 1)"
