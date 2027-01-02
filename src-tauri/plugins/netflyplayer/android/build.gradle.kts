@@ -17,6 +17,7 @@ android {
 
     defaultConfig {
         minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("proguard-rules.pro")
     }
 
@@ -67,4 +68,10 @@ dependencies {
     // ExoPlayer passe par les décodeurs HARDWARE de l'appareil (H.264/H.265
     // universels, AV1 sur les appareils récents), le fichier MKV sans codec
     // hardware reste hors lecture sur APK (OK sur EXE via mpv).
+}
+
+dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit-ktx:1.2.1")
 }
