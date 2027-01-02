@@ -1200,10 +1200,17 @@ impl Engine {
             .get(id)
             .cloned()
             .ok_or("unknown torrent id")?;
-        self.session
-            .unpause(&handle)
-            .await
-            .map_err(|e| format!("resume: {e:#}"))?;
+        // librqbit peut déjà avoir remis la session à l'état Live entre
+        // pause() et resume(). Dans ce cas unpause() renvoie "torrent is
+        // already live" : c'est un succès idempotent, pas un échec utilisateur.
+        let already_live =
+            handle.with_state(|state| matches!(state, librqbit::ManagedTorrentState::Live(_)));
+        if !already_live {
+            self.session
+                .unpause(&handle)
+                .await
+                .map_err(|e| format!("resume: {e:#}"))?;
+        }
         set_my_torrent_status(data_dir, id, "downloading");
         log::info!("torrent {id} : reprise");
         Ok(true)

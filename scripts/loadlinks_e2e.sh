@@ -6,7 +6,7 @@
 #
 # Prints every `[extractor] host (Impl) -> url` line the bridge logs on stderr,
 # then a summary. Exit code:
-#   0  at least one direct .m3u8/.mp4 was extracted
+#   0  at least one direct URL and one progressive extractor-link event were emitted (reachability/playback not tested)
 #   2  the chain ran but nothing playable came back (network/geo, not code)
 #   1  the bridge itself failed (missing class/method, crash) -> code to fix
 set -uo pipefail
@@ -26,18 +26,37 @@ PLUGINS=(
   "Movix|https://github.com/blizzx4644/Movix-cloudstream/raw/refs/heads/main/MovixCloudstream.cs3"
 )
 
-call() {
-  printf '%s\n' "$1" '{"action":"quit"}' \
-    | timeout 240 java -jar "$JAR" 2>"$WORK/$2.stderr" | head -n1
+# Keep one bridge process alive for the complete search -> load -> loadLinks
+# chain. Starting a fresh JVM for each action adds startup/classloader cost and
+# does not represent the persistent native app bridge.
+coproc BRIDGE { java -jar "$JAR" 2>"$WORK/bridge.stderr"; }
+BRIDGE_READ="${BRIDGE[0]}"
+BRIDGE_WRITE="${BRIDGE[1]}"
+BRIDGE_PID_LOCAL="$BRIDGE_PID"
+RESPONSE=""
+bridge_call() {
+  printf '%s\n' "$1" >&"$BRIDGE_WRITE" || return 1
+  STREAMED_LINK_EVENTS=0
+  local line
+  while IFS= read -r -t 240 line <&"$BRIDGE_READ"; do
+    if [[ "$line" == *'"event":"load-link"'* ]]; then
+      STREAMED_LINK_EVENTS=$((STREAMED_LINK_EVENTS + 1))
+      continue
+    fi
+    RESPONSE="$line"
+    return 0
+  done
+  echo "bridge returned no final response (stderr: $WORK/bridge.stderr)" >&2
+  return 1
 }
 
 jget() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); r=d.get('result') or {}; print(eval(sys.argv[2]))" "$1" "$2" 2>/dev/null; }
 
 linkage_in() {
-  # $1 = response json, $2 = stderr file. Prints the offending line if any.
+  # $1 = response JSON. Bridge stderr is shared for the persistent JVM.
   local hit
   hit="$(printf '%s' "$1" | grep -oE "($LINKAGE_RE)[^\"]{0,200}" | head -n1)"
-  [ -z "$hit" ] && hit="$(grep -oE "($LINKAGE_RE).{0,200}" "$2" 2>/dev/null | head -n1)"
+  [ -z "$hit" ] && hit="$(grep -oE "($LINKAGE_RE).{0,200}" "$WORK/bridge.stderr" 2>/dev/null | head -n1)"
   printf '%s' "$hit"
 }
 
@@ -49,7 +68,10 @@ for entry in "${PLUGINS[@]}"; do
   echo "PLUGIN $NAME  query=\"$QUERY\""
   curl -fsSL --retry 3 --max-time 40 -o "$DEST" "$URL" || { echo "  download failed"; continue; }
 
-  R1="$(call "{\"id\":\"s\",\"action\":\"search\",\"pluginPath\":\"$DEST\",\"query\":\"$QUERY\"}" "$NAME.search")"
+  T0="$(date +%s%3N)"
+  bridge_call "{\"id\":\"s\",\"action\":\"search\",\"pluginPath\":\"$DEST\",\"query\":\"$QUERY\"}" || { echo "  search bridge call failed"; OVERALL=1; continue; }
+  R1="$RESPONSE"
+  echo "  [timing] search: $(( $(date +%s%3N) - T0 ))ms"
   N="$(jget "$R1" "len(r.get('results') or [])")"
   echo "  [1] search(\"$QUERY\") -> ${N:-0} results"
   SHOW="$(python3 - "$R1" "$QUERY" <<'PY'
@@ -68,9 +90,12 @@ PY
   if [ -z "$SHOW" ]; then echo "  no show url, skipping"; continue; fi
   echo "      picked: $SHOW"
 
-  R2="$(call "{\"id\":\"l\",\"action\":\"load\",\"pluginPath\":\"$DEST\",\"url\":\"$SHOW\"}" "$NAME.load")"
+  T0="$(date +%s%3N)"
+  bridge_call "{\"id\":\"l\",\"action\":\"load\",\"pluginPath\":\"$DEST\",\"url\":\"$SHOW\"}" || { echo "  load bridge call failed"; OVERALL=1; continue; }
+  R2="$RESPONSE"
+  echo "  [timing] load: $(( $(date +%s%3N) - T0 ))ms"
   echo "  [2] load() -> kind=$(jget "$R2" "r.get('kind')")  episodes=$(jget "$R2" "r.get('episodeCount')")  title=$(jget "$R2" "r.get('title')")"
-  LK="$(linkage_in "$R2" "$WORK/$NAME.load.stderr")"
+  LK="$(linkage_in "$R2")"
   [ -n "$LK" ] && { echo "      BRIDGE LINKAGE ERROR in load(): $LK"; OVERALL=1; continue; }
   MISS="$(jget "$R2" "r.get('missingClass')")"
   [ -n "$MISS" ] && [ "$MISS" != "None" ] && { echo "      MISSING CLASS: $MISS"; OVERALL=1; continue; }
@@ -81,9 +106,13 @@ PY
   echo "      data: ${DATA:0:140}"
 
   REQ3="$(python3 -c 'import json,sys; print(json.dumps({"id":"ll","action":"loadLinks","pluginPath":sys.argv[1],"data":sys.argv[2]}))' "$DEST" "$DATA")"
-  R3="$(call "$REQ3" "$NAME.links")"
+  T0="$(date +%s%3N)"
+  bridge_call "$REQ3" || { echo "  loadLinks bridge call failed"; OVERALL=1; continue; }
+  R3="$RESPONSE"
+  echo "  [timing] loadLinks: $(( $(date +%s%3N) - T0 ))ms"
+  echo "  [timing] streamed extractor-link events: $STREAMED_LINK_EVENTS"
   echo "  [3] loadLinks() extractor log:"
-  grep -E '^\[extractor\]' "$WORK/$NAME.links.stderr" | sed 's/^/      /' | head -n 40 || true
+  grep -E '^\[extractor\]' "$WORK/bridge.stderr" | sed 's/^/      /' | head -n 40 || true
 
   python3 - "$R3" "$NAME" <<'PY'
 import json,sys
@@ -99,19 +128,31 @@ if r.get('error'): print(f"      error: {r.get('error')}")
 open('/tmp/ll_direct','w').write(str(len(direct)))
 open('/tmp/ll_missing','w').write('1' if r.get('missingClass') else '0')
 PY
-  LK3="$(linkage_in "$R3" "$WORK/$NAME.links.stderr")"
+  LK3="$(linkage_in "$R3")"
   if [ -n "$LK3" ]; then
     echo "      BRIDGE LINKAGE ERROR in loadLinks(): $LK3"
     OVERALL=1
   fi
   if [ "$(cat /tmp/ll_missing 2>/dev/null)" = "1" ]; then OVERALL=1; fi
-  if [ "$OVERALL" != "1" ] && [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ]; then OVERALL=0; fi
+  if [ "$OVERALL" != "1" ] && [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ] && [ "${STREAMED_LINK_EVENTS:-0}" -gt 0 ]; then OVERALL=0; fi
 done
 
+# End the persistent bridge only after all three stages have completed.
+printf '%s\n' '{"action":"quit"}' >&"$BRIDGE_WRITE" 2>/dev/null || true
+exec {BRIDGE_WRITE}>&-
+exec {BRIDGE_READ}<&-
+for attempt in 1 2 3 4 5; do
+  kill -0 "$BRIDGE_PID_LOCAL" 2>/dev/null || break
+  sleep 1
+done
+kill "$BRIDGE_PID_LOCAL" 2>/dev/null || true
+wait "$BRIDGE_PID_LOCAL" 2>/dev/null || true
+
 echo "======================================================"
+echo "NOTE: this proves plugin search/load/loadLinks output only; it does NOT prove HTTP reachability or video playback."
 case $OVERALL in
-  0) echo "LOADLINKS VERDICT: PASS (direct stream extracted)";;
+  0) echo "LOADLINKS VERDICT: EXTRACTION PASS (direct URL emitted; reachability/playback unverified)";;
   1) echo "LOADLINKS VERDICT: BRIDGE ERROR (missing class/method / crash) - code fix required";;
-  *) echo "LOADLINKS VERDICT: NO PLAYABLE STREAM (chain ran; host unreachable from runner)";;
+  *) echo "LOADLINKS VERDICT: EXTRACTION FAIL (no direct URL or no progressive link event)";;
 esac
 exit $OVERALL

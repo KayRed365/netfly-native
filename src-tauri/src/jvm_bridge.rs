@@ -263,7 +263,7 @@ impl JvmBridge {
             }
         }
     }
-    async fn send_streamed(&mut self,request:Value,app:&AppHandle)->Result<BridgeResponse,String>{self.write_request(&request).await?;loop{let message=self.read_message().await?;if let Some(event)=message.get("event").and_then(Value::as_str){let _=app.emit("cloudstream-search-result",message.clone());log::debug!("événement de recherche CloudStream diffusé : {event}");continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
+    async fn send_streamed(&mut self,request:Value,app:&AppHandle)->Result<BridgeResponse,String>{self.write_request(&request).await?;loop{let message=self.read_message().await?;if let Some(event)=message.get("event").and_then(Value::as_str){let channel=match event{"plugin-result"=>"cloudstream-search-result","load-link"=>"cloudstream-load-link",_=>"cloudstream-search-result"};let _=app.emit(channel,message.clone());log::debug!("événement CloudStream diffusé sur {channel} : {event}");continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
 }
 
 #[tauri::command] pub async fn jvm_bridge_health(app:AppHandle,state:State<'_,AppState>)->Result<BridgeResponse,String>{
@@ -304,14 +304,10 @@ fn default_search_timeout_ms(is_android: bool) -> u64 {
         // timestamp, data:{plugin, results:[...]}}) — le PWA écoute
         // 'cloudstream-search-result' et lit payload.data.results[].data||url.
         let plugins_json=serde_json::to_string(&plugins).map_err(|e|e.to_string())?;
+        // PlayerPlugin emits each completed provider directly to the WebView
+        // through the namespaced Tauri plugin event. Do not replay a second
+        // batch here: it would duplicate all hits after the full search ends.
         let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Search",serde_json::json!({"pluginsJson":plugins_json,"query":query,"timeoutMs":timeout_ms})).await?;
-        let ts=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_millis() as i64).unwrap_or(0);
-        if let Some(list)=raw.get("plugins").and_then(Value::as_array){
-            for p in list{
-                let evt=serde_json::json!({"event":"plugin-result","timestamp":ts,"data":p});
-                let _=app.emit("cloudstream-search-result",evt);
-            }
-        }
         return Ok(BridgeResponse{ok:true,id:Some(format!("search-{query}")),result:Some(raw),error:None});
     }
     #[cfg(not(target_os="android"))]
@@ -353,7 +349,7 @@ fn default_search_timeout_ms(is_android: bool) -> u64 {
         let mut req=serde_json::json!({"id":"loadLinks","action":"loadLinks","pluginPath":plugin_path,"data":data});
         if let Some(cls)=class_name{req["className"]=Value::String(cls);}
         if let Some(prov)=provider{req["provider"]=Value::String(prov);}
-        state.jvm.lock().await.send(req).await
+        state.jvm.lock().await.send_streamed(req,&app).await
     }
 }
 

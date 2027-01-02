@@ -279,6 +279,102 @@ jobs:
           if failed:
               raise SystemExit(1)
           PY
+      - name: Verify loopback cleartext policy inside the built APK
+        if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for apk in out/*.apk; do
+            echo "=== Android network policy: $apk ==="
+            aapt2 dump xmltree "$apk" --file AndroidManifest.xml > /tmp/netfly-manifest.xml
+            grep -q 'networkSecurityConfig' /tmp/netfly-manifest.xml || { echo "networkSecurityConfig missing from APK manifest"; exit 1; }
+            grep -q 'usesCleartextTraffic' /tmp/netfly-manifest.xml || { echo "usesCleartextTraffic attribute missing"; exit 1; }
+            python3 - "$apk" <<'PY'
+          import struct, sys, zipfile
+
+          def u16(data, offset):
+              return struct.unpack_from("<H", data, offset)[0]
+
+          def u32(data, offset):
+              return struct.unpack_from("<I", data, offset)[0]
+
+          def read_len8(data, offset):
+              first = data[offset]
+              return (first, 1) if first < 0x80 else (((first & 0x7f) << 8) | data[offset + 1], 2)
+
+          def parse_xml(data):
+              strings = []
+              offset = 8
+              stack = []
+              base_cleartext = None
+              domain_cleartext = []
+              domains = []
+              while offset < len(data):
+                  chunk_type = u16(data, offset)
+                  header_size = u16(data, offset + 2)
+                  chunk_size = u32(data, offset + 4)
+                  if chunk_type == 0x0001:
+                      count = u32(data, offset + 8)
+                      flags = u32(data, offset + 16)
+                      offsets = [u32(data, offset + header_size + i * 4) for i in range(count)]
+                      pool_base = offset + header_size + count * 4 + u32(data, offset + 12) * 4
+                      for relative in offsets:
+                          pos = pool_base + relative
+                          if flags & 0x100:
+                              _, n1 = read_len8(data, pos); pos += n1
+                              length, n2 = read_len8(data, pos); pos += n2
+                              strings.append(data[pos:pos + length].decode("utf-8", "replace"))
+                          else:
+                              length = u16(data, pos); pos += 2
+                              strings.append(data[pos:pos + length * 2].decode("utf-16le", "replace"))
+                  elif chunk_type == 0x0102:
+                      name = strings[u32(data, offset + 20)]
+                      stack.append(name)
+                      attr_start = u16(data, offset + 24)
+                      attr_size = u16(data, offset + 26)
+                      attr_count = u16(data, offset + 28)
+                      for index in range(attr_count):
+                          pos = offset + 16 + attr_start + index * attr_size
+                          attr_name = strings[u32(data, pos + 4)]
+                          value_type = data[pos + 15]
+                          value = u32(data, pos + 16)
+                          if attr_name == "cleartextTrafficPermitted" and value_type == 0x12:
+                              if name == "base-config":
+                                  base_cleartext = value
+                              elif name == "domain-config":
+                                  domain_cleartext.append(value)
+                  elif chunk_type == 0x0104 and stack and stack[-1] == "domain":
+                      text_index = u32(data, offset + 16)
+                      if text_index < len(strings):
+                          domains.append(strings[text_index])
+                  elif chunk_type == 0x0103 and stack:
+                      stack.pop()
+                  offset += chunk_size
+              return strings, base_cleartext, domain_cleartext, domains
+
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              candidates = [name for name in apk.namelist() if name.startswith("res/") and name.endswith(".xml")]
+              found = False
+              for name in candidates:
+                  data = apk.read(name)
+                  strings, base, domain_values, domains = parse_xml(data)
+                  if "network-security-config" not in strings:
+                      continue
+                  found = True
+                  required = {"127.0.0.1", "localhost", "10.0.2.2"}
+                  missing = required.difference(domains)
+                  if base != 0:
+                      raise SystemExit(f"{name}: base-config cleartext must be false; got {base!r}")
+                  if 0xffffffff not in domain_values:
+                      raise SystemExit(f"{name}: domain-config cleartext=true missing: {domain_values!r}")
+                  if missing:
+                      raise SystemExit(f"{name}: loopback domains missing: {sorted(missing)}")
+                  print(f"PASS {sys.argv[1]}: {name} has base cleartext=false and loopback-only cleartext=true for {sorted(required)}")
+                  break
+              if not found:
+                  raise SystemExit("compiled network-security-config XML not found in APK resources")
+          PY
+          done
       - name: Prove the APK is signed and not empty
         if: always() && !cancelled() && steps.collect.outputs.has_apk == 'true'
         shell: bash

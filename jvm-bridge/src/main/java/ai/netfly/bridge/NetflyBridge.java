@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Netfly JVM bridge. Protocol: newline-delimited JSON on stdin/stdout. */
@@ -15,6 +16,16 @@ public final class NetflyBridge {
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static final AtomicBoolean ALIVE = new AtomicBoolean(true);
     private static PrintStream PROTOCOL_OUT;
+    private static final Object PROTOCOL_LOCK = new Object();
+
+    /** Emit a non-final JSONL event while a request is still executing. */
+    public static void emitEvent(Map<String, Object> event) {
+        PrintStream out = PROTOCOL_OUT;
+        if (out == null || event == null) return;
+        synchronized (PROTOCOL_LOCK) {
+            out.println(GSON.toJson(event));
+        }
+    }
 
     public static void main(String[] args) throws IOException {
         PROTOCOL_OUT = new PrintStream(new BufferedOutputStream(System.out), true, StandardCharsets.UTF_8);
@@ -29,7 +40,12 @@ public final class NetflyBridge {
                 + ", protocol=JSONL-on-stdout, diagnostics=stderr)");
         String line;
         while (ALIVE.get() && (line = in.readLine()) != null) {
-            if (!line.isBlank()) PROTOCOL_OUT.println(handleRequest(line));
+            if (!line.isBlank()) {
+                String response = handleRequest(line);
+                synchronized (PROTOCOL_LOCK) {
+                    PROTOCOL_OUT.println(response);
+                }
+            }
         }
     }
 

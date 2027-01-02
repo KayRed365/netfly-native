@@ -65,13 +65,13 @@ fn resolve_ffprobe_binary() -> std::path::PathBuf {
 }
 
 #[tauri::command]
-pub fn mpv_play(url: String, audio_url: Option<String>) -> Result<(), String> {
+pub fn mpv_play(url: String, audio_url: Option<String>, title: Option<String>) -> Result<(), String> {
     play_with_audio(PlayRequest {
         url,
         audio_url,
         audio_delay_ms: None,
         subtitle_url: None,
-        title: None,
+        title,
         audio_track: None,
         embedded_audio_count: None,
     })
@@ -252,9 +252,20 @@ pub fn play_with_audio(req: PlayRequest) -> Result<(), String> {
     }
 
     let video = safe_input(&req.url)?;
-    let mut cmd = Command::new(resolve_mpv_binary());
+    let mpv_binary = resolve_mpv_binary();
+    let log_path = std::env::temp_dir().join("netfly-mpv-playback.log");
+    let mut cmd = Command::new(&mpv_binary);
     hide_console(&mut cmd); // P0-5 : pas de console autour du player mpv
-    cmd.arg(&video).arg("--force-window=yes").arg("--hwdec=auto-safe");
+    cmd.arg(&video)
+        .arg("--force-window=yes")
+        .arg("--hwdec=auto-safe")
+        .arg(format!("--log-file={}", log_path.display()))
+        .arg("--msg-level=all=info");
+    log::info!(
+        "[mpv] lancement du lecteur natif : binaire={} log={}",
+        mpv_binary.display(),
+        log_path.display()
+    );
 
     if let Some(a) = req.audio_url.as_deref() {
         let audio = safe_input(a)?;
@@ -281,6 +292,9 @@ pub fn play_with_audio(req: PlayRequest) -> Result<(), String> {
     }
 
     cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not launch mpv ({}): {e}", resolve_mpv_binary().display()))
+        .map(|child| {
+            log::info!("[mpv] processus lancé pid={} log={}", child.id(), log_path.display());
+            drop(child);
+        })
+        .map_err(|e| format!("could not launch mpv ({}): {e}", mpv_binary.display()))
 }

@@ -125,7 +125,14 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     fun cs3Search(invoke: Invoke) {
         val args = invoke.parseArgs(Cs3SearchArgs::class.java)
         runCs3(invoke) {
-            Cs3Host.searchMany(activity, args.pluginsJson, args.query, args.timeoutMs)
+            Cs3Host.searchMany(activity, args.pluginsJson, args.query, args.timeoutMs) { result ->
+                val payload = JSObject()
+                payload.put("plugin", result["plugin"])
+                payload.put("results", JSONObject.wrap(result["results"]))
+                payload.put("ok", result["ok"])
+                payload.put("stage", result["stage"])
+                trigger("cloudstream-search-result", payload)
+            }
         }
     }
 
@@ -133,7 +140,13 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity) {
     fun cs3LoadLinks(invoke: Invoke) {
         val args = invoke.parseArgs(Cs3LoadLinksArgs::class.java)
         runCs3(invoke) {
-            Cs3Host.loadLinks(activity, args.pluginPath, args.className, args.provider, args.data, args.timeoutMs)
+            Cs3Host.loadLinks(activity, args.pluginPath, args.className, args.provider, args.data, args.timeoutMs) { source ->
+                val payload = JSObject()
+                payload.put("pluginPath", args.pluginPath)
+                payload.put("data", args.data)
+                payload.put("source", JSONObject.wrap(source))
+                trigger("cloudstream-load-link", payload)
+            }
         }
     }
 
