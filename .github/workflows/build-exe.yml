@@ -92,7 +92,9 @@ jobs:
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mpv-loopback-smoke'
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
           $sample = Join-Path $smokeDir 'sample.mov'
-          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/sitkevij/test-media/master/media/tos-6705k-h264-yuv420p-1920x800-24fps-mp3-44100s.mov' -OutFile $sample
+          $ProgressPreference = 'SilentlyContinue'
+          # Never let an upstream fixture download hold the Windows runner indefinitely.
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/sitkevij/test-media/master/media/tos-6705k-h264-yuv420p-1920x800-24fps-mp3-44100s.mov' -OutFile $sample -TimeoutSec 60
           if ((Get-Item $sample).Length -lt 100000) { throw 'MP4 smoke sample is unexpectedly small' }
           $bytes = [System.IO.File]::ReadAllBytes($sample)
           if ([System.Text.Encoding]::ASCII.GetString($bytes, 4, 4) -ne 'ftyp') { throw 'MP4 ftyp signature missing' }
@@ -122,17 +124,20 @@ jobs:
             if ($probe.StatusCode -ne 200) { throw "Local HTTP HEAD returned $($probe.StatusCode)" }
             $rangeProbe = Invoke-WebRequest -Uri 'http://127.0.0.1:8765/sample.mov' -Method Get -Headers @{ Range = 'bytes=0-1' } -UseBasicParsing
             if ($rangeProbe.StatusCode -ne 206) { throw "Local HTTP Range returned $($rangeProbe.StatusCode), expected 206" }
-            # The Range probe is complete; stop the HTTP fixture before the independent decoder test.
-            Stop-Job $serverJob -ErrorAction SilentlyContinue
-            Remove-Job $serverJob -Force -ErrorAction SilentlyContinue
-            $serverJob = $null
-            $mpvArgs = @('--no-config','--ytdl=no','--hwdec=no','--vo=null','--ao=null','--frames=1',"--log-file=$log",$sample)
-            $mpvProcess = Start-Process -FilePath $mpv -ArgumentList $mpvArgs -Wait -PassThru -WindowStyle Hidden
-            if ($mpvProcess.ExitCode -ne 0) { throw "mpv decoder smoke exit code: $($mpvProcess.ExitCode)" }
+            # Decode through the same loopback HTTP endpoint, not only from a local file.
+            # This validates that the bundled MPV can consume the Range-capable stream.
+            $mpvUrl = 'http://127.0.0.1:8765/sample.mov'
+            $mpvArgs = @('--no-config','--ytdl=no','--hwdec=no','--vo=null','--ao=null','--frames=1',"--log-file=$log",$mpvUrl)
+            $mpvProcess = Start-Process -FilePath $mpv -ArgumentList $mpvArgs -PassThru -WindowStyle Hidden
+            if (-not $mpvProcess.WaitForExit(60000)) {
+              Stop-Process -Id $mpvProcess.Id -Force -ErrorAction SilentlyContinue
+              throw 'mpv loopback decode exceeded 60 seconds'
+            }
+            if ($mpvProcess.ExitCode -ne 0) { throw "mpv loopback decoder smoke exit code: $($mpvProcess.ExitCode)" }
             $text = Get-Content $log -Raw
             if ($text -notmatch 'Video\s+--vid') { throw "mpv did not report a decoded video stream: $text" }
             if ($text -notmatch 'VO: \[null\]') { throw "mpv null video output was not initialized: $text" }
-            Write-Host 'PASS: mpv decoded one frame from the H.264 sample; local HTTP server independently returned correct HEAD 200 and Range 206 responses'
+            Write-Host 'PASS: bundled mpv decoded one frame over loopback HTTP; HEAD 200 and Range 206 probes passed'
           } catch {
             Write-Host '--- mpv smoke server stdout ---'
             if (Test-Path $serverOut) { Get-Content $serverOut -Raw }
