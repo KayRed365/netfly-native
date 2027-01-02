@@ -304,14 +304,10 @@ fn default_search_timeout_ms(is_android: bool) -> u64 {
         // timestamp, data:{plugin, results:[...]}}) — le PWA écoute
         // 'cloudstream-search-result' et lit payload.data.results[].data||url.
         let plugins_json=serde_json::to_string(&plugins).map_err(|e|e.to_string())?;
+        // PlayerPlugin emits each completed provider directly to the WebView
+        // through the namespaced Tauri plugin event. Do not replay a second
+        // batch here: it would duplicate all hits after the full search ends.
         let raw=tauri_plugin_netflyplayer::cs3_mobile(&app,"cs3Search",serde_json::json!({"pluginsJson":plugins_json,"query":query,"timeoutMs":timeout_ms})).await?;
-        let ts=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_millis() as i64).unwrap_or(0);
-        if let Some(list)=raw.get("plugins").and_then(Value::as_array){
-            for p in list{
-                let evt=serde_json::json!({"event":"plugin-result","timestamp":ts,"data":p});
-                let _=app.emit("cloudstream-search-result",evt);
-            }
-        }
         return Ok(BridgeResponse{ok:true,id:Some(format!("search-{query}")),result:Some(raw),error:None});
     }
     #[cfg(not(target_os="android"))]
