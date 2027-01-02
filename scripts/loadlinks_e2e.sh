@@ -29,7 +29,7 @@ PLUGINS=(
 # Keep one bridge process alive for the complete search -> load -> loadLinks
 # chain. Starting a fresh JVM for each action adds startup/classloader cost and
 # does not represent the persistent native app bridge.
-coproc BRIDGE { timeout 240 java -jar "$JAR" 2>"$WORK/bridge.stderr"; }
+coproc BRIDGE { java -jar "$JAR" 2>"$WORK/bridge.stderr"; }
 BRIDGE_READ="${BRIDGE[0]}"
 BRIDGE_WRITE="${BRIDGE[1]}"
 BRIDGE_PID_LOCAL="$BRIDGE_PID"
@@ -132,6 +132,11 @@ done
 printf '%s\n' '{"action":"quit"}' >&"$BRIDGE_WRITE" 2>/dev/null || true
 exec {BRIDGE_WRITE}>&-
 exec {BRIDGE_READ}<&-
+for attempt in 1 2 3 4 5; do
+  kill -0 "$BRIDGE_PID_LOCAL" 2>/dev/null || break
+  sleep 1
+done
+kill "$BRIDGE_PID_LOCAL" 2>/dev/null || true
 wait "$BRIDGE_PID_LOCAL" 2>/dev/null || true
 
 echo "======================================================"
