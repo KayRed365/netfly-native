@@ -120,18 +120,27 @@ if [ -n "${NETFLY_PLAYER_TEST_APK:-}" ]; then
   echo "== Native ExoPlayer instrumentation E2E =="
   test -s "$NETFLY_PLAYER_TEST_APK" || { echo "::error::Player instrumentation APK missing"; exit 1; }
   test -s "${NETFLY_E2E_FIXTURE:-}" || { echo "::error::Android playback fixture missing"; exit 1; }
-  python3 scripts/e2e_range_server.py --file "$NETFLY_E2E_FIXTURE" --host 127.0.0.1 --port 18765 > "$OUT/range-fixture-server.log" 2>&1 &
-  FIXTURE_PID=$!
-  sleep 1
-  if ! kill -0 "$FIXTURE_PID" 2>/dev/null; then
-    cat "$OUT/range-fixture-server.log"
-    echo "::error::Range fixture server failed to start"
-    exit 1
+  if [ -n "${NETFLY_TORRENT_STREAM_URL:-}" ]; then
+    STREAM_URL="$NETFLY_TORRENT_STREAM_URL"
+    STREAM_PORT="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).port)' "$STREAM_URL")"
+    test -n "$STREAM_PORT" || { echo "::error::Torrent Range URL has no port"; exit 1; }
+    adb_timeout 20 reverse "tcp:$STREAM_PORT" "tcp:$STREAM_PORT"
+    echo "[ANDROID_TORRENT_E2E] using real librqbit Range URL: $STREAM_URL"
+  else
+    python3 scripts/e2e_range_server.py --file "$NETFLY_E2E_FIXTURE" --host 127.0.0.1 --port 18765 > "$OUT/range-fixture-server.log" 2>&1 &
+    FIXTURE_PID=$!
+    sleep 1
+    if ! kill -0 "$FIXTURE_PID" 2>/dev/null; then
+      cat "$OUT/range-fixture-server.log"
+      echo "::error::Range fixture server failed to start"
+      exit 1
+    fi
+    adb_timeout 20 reverse tcp:18765 tcp:18765
+    STREAM_URL="http://127.0.0.1:18765/fixture.mp4"
   fi
-  adb_timeout 20 reverse tcp:18765 tcp:18765
   adb_timeout 60 install -r "$NETFLY_PLAYER_TEST_APK"
   set +e
-  adb_timeout 90 shell am instrument -w -e netfly.fixtureUrl http://127.0.0.1:18765/fixture.mp4 ai.netfly.player.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/player-instrumentation.txt" 2>&1
+  adb_timeout 120 shell am instrument -w -e netfly.fixtureUrl "$STREAM_URL" ai.netfly.player.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/player-instrumentation.txt" 2>&1
   INSTRUMENTATION_STATUS=$?
   set -e
   cat "$OUT/player-instrumentation.txt"
