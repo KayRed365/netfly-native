@@ -32,6 +32,8 @@ jobs:
           mpv --version | head -n 1
       - name: Run real torrent playback proof
         shell: bash
+        env:
+          NETFLY_PLAYBACK_E2E_REQUIRED: "1"
         run: |
           set -o pipefail
           cargo test --locked -p netfly-torrent-engine --manifest-path src-tauri/Cargo.toml \
