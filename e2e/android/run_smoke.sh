@@ -14,6 +14,11 @@ adb logcat -c >/dev/null 2>&1 || true
 adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 LOGCAT_PID=$!
 stop_logcat() {
+  if [ -n "${FIXTURE_PID:-}" ]; then
+    kill "$FIXTURE_PID" 2>/dev/null || true
+    wait "$FIXTURE_PID" 2>/dev/null || true
+    FIXTURE_PID=""
+  fi
   if [ -n "${LOGCAT_PID:-}" ]; then
     kill "$LOGCAT_PID" 2>/dev/null || true
     wait "$LOGCAT_PID" 2>/dev/null || true
@@ -110,6 +115,56 @@ print(f"Screenshot: {image.width}x{image.height}; non-black UI pixels: {ratio:.2
 if ratio < 0.01:
     raise SystemExit("::error::Screenshot is effectively blank/black; UI render not validated.")
 PY
+
+if [ -n "${NETFLY_PLAYER_TEST_APK:-}" ]; then
+  echo "== Native ExoPlayer instrumentation E2E =="
+  test -s "$NETFLY_PLAYER_TEST_APK" || { echo "::error::Player instrumentation APK missing"; exit 1; }
+  test -s "${NETFLY_E2E_FIXTURE:-}" || { echo "::error::Android playback fixture missing"; exit 1; }
+  if [ -n "${NETFLY_TORRENT_STREAM_URL:-}" ]; then
+    STREAM_URL="$NETFLY_TORRENT_STREAM_URL"
+    STREAM_PORT="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).port)' "$STREAM_URL")"
+    test -n "$STREAM_PORT" || { echo "::error::Torrent Range URL has no port"; exit 1; }
+    adb_timeout 20 reverse "tcp:$STREAM_PORT" "tcp:$STREAM_PORT"
+    echo "[ANDROID_TORRENT_E2E] using real librqbit Range URL: $STREAM_URL"
+  else
+    python3 scripts/e2e_range_server.py --file "$NETFLY_E2E_FIXTURE" --host 127.0.0.1 --port 18765 > "$OUT/range-fixture-server.log" 2>&1 &
+    FIXTURE_PID=$!
+    sleep 1
+    if ! kill -0 "$FIXTURE_PID" 2>/dev/null; then
+      cat "$OUT/range-fixture-server.log"
+      echo "::error::Range fixture server failed to start"
+      exit 1
+    fi
+    adb_timeout 20 reverse tcp:18765 tcp:18765
+    STREAM_URL="http://127.0.0.1:18765/fixture.mp4"
+  fi
+  adb_timeout 60 install -r "$NETFLY_PLAYER_TEST_APK"
+  set +e
+  adb_timeout 120 shell am instrument -w -e netfly.fixtureUrl "$STREAM_URL" ai.netfly.player.test/androidx.test.runner.AndroidJUnitRunner > "$OUT/player-instrumentation.txt" 2>&1
+  INSTRUMENTATION_STATUS=$?
+  set -e
+  cat "$OUT/player-instrumentation.txt"
+  if [ "$INSTRUMENTATION_STATUS" -ne 0 ] || ! grep -q "OK (1 test)" "$OUT/player-instrumentation.txt"; then
+    echo "::error::Native ExoPlayer instrumentation did not pass"
+    cat "$OUT/range-fixture-server.log"
+    exit 1
+  fi
+  grep -q "\[ANDROID_PLAYBACK_E2E\] first_frame=true" "$OUT/player-instrumentation.txt" || {
+    echo "::error::No first-frame/progress/seek evidence in instrumentation output"
+    exit 1
+  }
+  if [ -n "${NETFLY_TORRENT_ENGINE_LOG:-}" ]; then
+    sleep 2
+    if ! grep -Eq '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=[1-9][0-9]*' "$NETFLY_TORRENT_ENGINE_LOG"; then
+      echo "::error::ExoPlayer did not cause the real librqbit leecher to receive torrent bytes"
+      cat "$NETFLY_TORRENT_ENGINE_LOG"
+      exit 1
+    fi
+    grep '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=' "$NETFLY_TORRENT_ENGINE_LOG" | tail -n 5
+  fi
+  if [ -n "${FIXTURE_PID:-}" ]; then kill "$FIXTURE_PID" 2>/dev/null || true; fi
+  echo "ANDROID NATIVE EXOPLAYER RENDER + PROGRESS + SEEK: PASS"
+fi
 
 echo "ANDROID APK INSTALL + LAUNCH + STABILITY + UI RENDER: PASS"
 ls -la "$OUT"
