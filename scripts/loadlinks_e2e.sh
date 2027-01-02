@@ -36,10 +36,18 @@ BRIDGE_PID_LOCAL="$BRIDGE_PID"
 RESPONSE=""
 bridge_call() {
   printf '%s\n' "$1" >&"$BRIDGE_WRITE" || return 1
-  IFS= read -r -t 240 RESPONSE <&"$BRIDGE_READ" || {
-    echo "bridge returned no response (stderr: $WORK/bridge.stderr)" >&2
-    return 1
-  }
+  STREAMED_LINK_EVENTS=0
+  local line
+  while IFS= read -r -t 240 line <&"$BRIDGE_READ"; do
+    if [[ "$line" == *'"event":"load-link"'* ]]; then
+      STREAMED_LINK_EVENTS=$((STREAMED_LINK_EVENTS + 1))
+      continue
+    fi
+    RESPONSE="$line"
+    return 0
+  done
+  echo "bridge returned no final response (stderr: $WORK/bridge.stderr)" >&2
+  return 1
 }
 
 jget() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); r=d.get('result') or {}; print(eval(sys.argv[2]))" "$1" "$2" 2>/dev/null; }
@@ -102,6 +110,7 @@ PY
   bridge_call "$REQ3" || { echo "  loadLinks bridge call failed"; OVERALL=1; continue; }
   R3="$RESPONSE"
   echo "  [timing] loadLinks: $(( $(date +%s%3N) - T0 ))ms"
+  echo "  [timing] streamed extractor-link events: $STREAMED_LINK_EVENTS"
   echo "  [3] loadLinks() extractor log:"
   grep -E '^\[extractor\]' "$WORK/bridge.stderr" | sed 's/^/      /' | head -n 40 || true
 
@@ -125,7 +134,7 @@ PY
     OVERALL=1
   fi
   if [ "$(cat /tmp/ll_missing 2>/dev/null)" = "1" ]; then OVERALL=1; fi
-  if [ "$OVERALL" != "1" ] && [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ]; then OVERALL=0; fi
+  if [ "$OVERALL" != "1" ] && [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ] && [ "${STREAMED_LINK_EVENTS:-0}" -gt 0 ]; then OVERALL=0; fi
 done
 
 # End the persistent bridge only after all three stages have completed.
