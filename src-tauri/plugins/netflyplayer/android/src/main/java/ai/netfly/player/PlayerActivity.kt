@@ -63,6 +63,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private var player: ExoPlayer? = null
     private var view: PlayerView? = null
+    @Volatile private var firstFrameRendered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -159,10 +160,9 @@ class PlayerActivity : AppCompatActivity() {
         val p = ExoPlayer.Builder(this, renderers)
             .setLoadControl(loadControl)
             .build()
-        var firstFrameSeen = false
         val playbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
         playbackHandler.postDelayed({
-            if (!firstFrameSeen) {
+            if (!firstFrameRendered) {
                 android.util.Log.e(
                     "NetflyPlayer",
                     "[torrent] first_frame_timeout state=${p.playbackState} positionMs=${p.currentPosition} bufferedMs=${p.bufferedPosition} isLoading=${p.isLoading} title=$title"
@@ -193,8 +193,8 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onRenderedFirstFrame() {
                 val format = p.videoFormat
-                if (!firstFrameSeen) {
-                    firstFrameSeen = true
+                if (!firstFrameRendered) {
+                    firstFrameRendered = true
                     val startPosition = p.currentPosition
                     android.util.Log.i(
                         "NetflyPlayer",
@@ -239,6 +239,25 @@ class PlayerActivity : AppCompatActivity() {
         p.playWhenReady = true
         pv.player = p
         player = p
+    }
+
+    // Read-only/control hooks used by the Android instrumentation E2E.
+    // They expose the real ExoPlayer state; no fake playback state is injected.
+    internal fun e2eSnapshot(): Map<String, Any> {
+        val p = player
+        return mapOf(
+            "firstFrameRendered" to firstFrameRendered,
+            "positionMs" to (p?.currentPosition ?: -1L),
+            "width" to (p?.videoFormat?.width ?: 0),
+            "height" to (p?.videoFormat?.height ?: 0),
+            "isPlaying" to (p?.isPlaying ?: false),
+            "playbackState" to (p?.playbackState ?: Player.STATE_IDLE),
+        )
+    }
+
+    internal fun e2eSeekTo(positionMs: Long) {
+        require(positionMs >= 0L)
+        player?.seekTo(positionMs)
     }
 
     /**
