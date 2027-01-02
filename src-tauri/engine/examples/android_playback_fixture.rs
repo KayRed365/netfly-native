@@ -60,7 +60,9 @@ async fn main() -> anyhow::Result<()> {
     let (seeder, _) = start_engine(&seed_root).await?;
     std::fs::create_dir_all(seed_root.join("Downloads"))?;
     std::fs::copy(&video_path, seed_root.join("Downloads/Netfly.Android.E2E.S01E01.mp4"))?;
-    let seed = seeder.add_download(&seed_root, torrent_path.to_str().unwrap(), None).await.map_err(anyhow::Error::msg)?;
+    let seed = tokio::time::timeout(Duration::from_secs(30), seeder.add_download(&seed_root, torrent_path.to_str().unwrap(), None))
+        .await.map_err(|_| anyhow::anyhow!("Android fixture seeder add timed out"))?
+        .map_err(anyhow::Error::msg)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if seeder.status(&seed.id).await.map(|s| s.finished).unwrap_or(false) { break; }
@@ -71,12 +73,13 @@ async fn main() -> anyhow::Result<()> {
 
     let leecher_root = root.join("leecher");
     let (leecher, _) = start_engine(&leecher_root).await?;
-    let prepared = leecher.prepare_play(
+    let prepared = tokio::time::timeout(Duration::from_secs(60), leecher.prepare_play(
         torrent_path.to_str().unwrap(),
         &PlayRequest { title: "Netfly Android E2E".into(), season: Some(1), episode: Some(1) },
         None,
         Some(vec![peer]),
-    ).await.map_err(anyhow::Error::msg)?;
+    )).await.map_err(|_| anyhow::anyhow!("Android fixture torrent_prepare timed out"))?
+        .map_err(anyhow::Error::msg)?;
     let PrepareOutcome::Ready { play_id: _, torrent_id, stream_url, file_index, .. } = prepared else {
         anyhow::bail!("torrent_prepare not Ready: {prepared:?}");
     };
