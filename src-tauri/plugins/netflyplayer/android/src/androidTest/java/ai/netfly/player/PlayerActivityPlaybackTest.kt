@@ -18,7 +18,7 @@ class PlayerActivityPlaybackTest {
     @Test
     fun exoPlayerRendersAdvancesAndSeeksOnDevelopmentStream() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val url = instrumentation.arguments.getString("netfly.fixtureUrl")
+        val url = InstrumentationRegistry.getArguments().getString("netfly.fixtureUrl")
             ?: error("Missing instrumentation argument: netfly.fixtureUrl")
         require(url.startsWith("http://127.0.0.1:")) {
             "Fixture must use adb-reversed loopback HTTP, got: $url"
