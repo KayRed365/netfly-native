@@ -89,8 +89,14 @@ async fn main() -> anyhow::Result<()> {
     println!("[ANDROID_TORRENT_FIXTURE] adb_reverse=tcp:{port}");
     std::io::Write::flush(&mut std::io::stdout())?;
 
-    // Keep both real engines alive for the duration of the emulator test.
-    loop { tokio::time::sleep(Duration::from_secs(3600)).await; }
+    // Keep both real engines alive and expose leecher counters while ExoPlayer reads.
+    loop {
+        let status = leecher.status(&torrent_id).await;
+        let received = status.as_ref().map(|s| s.downloaded_bytes).unwrap_or(0);
+        println!("[ANDROID_TORRENT_FIXTURE] received_bytes={received}");
+        std::io::Write::flush(&mut std::io::stdout())?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 async fn start_engine(root: &Path) -> anyhow::Result<(std::sync::Arc<Engine>, PathBuf)> {
