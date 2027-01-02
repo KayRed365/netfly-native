@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /**
  * Runs loadLinks() on a CloudStream provider and collects the direct streams
@@ -31,11 +32,18 @@ public final class LinkExtractor {
     private LinkExtractor() {}
 
     static Object callbackProxy(ClassLoader loader, List<Object> sink, String tag) throws Exception {
+        return callbackProxy(loader, sink, tag, null);
+    }
+
+    static Object callbackProxy(ClassLoader loader, List<Object> sink, String tag, Consumer<Object> onEmit) throws Exception {
         Class<?> fn1 = Class.forName("kotlin.jvm.functions.Function1", true, loader);
         InvocationHandler handler = (proxy, method, args) -> {
             if ("invoke".equals(method.getName()) && args != null && args.length == 1 && args[0] != null) {
                 sink.add(args[0]);
                 logCapture(tag, args[0]);
+                if (onEmit != null) {
+                    try { onEmit.accept(args[0]); } catch (Throwable ignored) { /* streaming must not break extraction */ }
+                }
                 return kotlin.Unit.INSTANCE;
             }
             return switch (method.getName()) {
@@ -80,7 +88,21 @@ public final class LinkExtractor {
         try {
             ClassLoader loader = target.getClass().getClassLoader();
             Object subCallback = callbackProxy(loader, subtitles, "subtitle");
-            Object linkCallback = callbackProxy(loader, links, "extractor");
+            Object linkCallback = callbackProxy(loader, links, "extractor", emitted -> {
+                try {
+                    List<Map<String, Object>> one = describeLinks(List.of(emitted));
+                    if (!one.isEmpty()) {
+                        Map<String, Object> event = new LinkedHashMap<>();
+                        event.put("event", "load-link");
+                        event.put("pluginPath", cs3Path);
+                        event.put("data", dataUrl);
+                        event.put("source", one.get(0));
+                        NetflyBridge.emitEvent(event);
+                    }
+                } catch (Throwable ignored) {
+                    // A partial event is optional; final loadLinks response remains authoritative.
+                }
+            });
             Method m = SuspendCaller.find(target.getClass(), "loadLinks", 4);
             if (m == null) { out.put("ok", false); out.put("error", "provider has no loadLinks(data, isCasting, subCb, cb)"); return out; }
             long t0 = System.currentTimeMillis();
