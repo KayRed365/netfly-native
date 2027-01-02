@@ -263,7 +263,7 @@ impl JvmBridge {
             }
         }
     }
-    async fn send_streamed(&mut self,request:Value,app:&AppHandle)->Result<BridgeResponse,String>{self.write_request(&request).await?;loop{let message=self.read_message().await?;if let Some(event)=message.get("event").and_then(Value::as_str){let _=app.emit("cloudstream-search-result",message.clone());log::debug!("événement de recherche CloudStream diffusé : {event}");continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
+    async fn send_streamed(&mut self,request:Value,app:&AppHandle)->Result<BridgeResponse,String>{self.write_request(&request).await?;loop{let message=self.read_message().await?;if let Some(event)=message.get("event").and_then(Value::as_str){let channel=match event{"plugin-result"=>"cloudstream-search-result","load-link"=>"cloudstream-load-link",_=>"cloudstream-search-result"};let _=app.emit(channel,message.clone());log::debug!("événement CloudStream diffusé sur {channel} : {event}");continue;}return serde_json::from_value(message).map_err(|e|format!("invalid JVM bridge response: {e}"));}}
 }
 
 #[tauri::command] pub async fn jvm_bridge_health(app:AppHandle,state:State<'_,AppState>)->Result<BridgeResponse,String>{
@@ -349,7 +349,7 @@ fn default_search_timeout_ms(is_android: bool) -> u64 {
         let mut req=serde_json::json!({"id":"loadLinks","action":"loadLinks","pluginPath":plugin_path,"data":data});
         if let Some(cls)=class_name{req["className"]=Value::String(cls);}
         if let Some(prov)=provider{req["provider"]=Value::String(prov);}
-        state.jvm.lock().await.send(req).await
+        state.jvm.lock().await.send_streamed(req,&app).await
     }
 }
 
