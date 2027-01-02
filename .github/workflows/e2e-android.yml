@@ -234,6 +234,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: netfly-e2e-apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: netfly-player-androidTest
+          path: android-player-test
+      - name: Generate deterministic H.264 fixture for native player E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          mkdir -p android-player-fixture
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=640x360:rate=24' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 12 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -movflags +faststart android-player-fixture/fixture.mp4
+          test -s android-player-fixture/fixture.mp4
+          ls -lh android-player-fixture/fixture.mp4
       - name: Vérifie KVM
         run: |
           echo "KVM : $(ls /dev/kvm 2>/dev/null || echo ABSENT)"
@@ -251,6 +265,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
+          NETFLY_PLAYER_TEST_APK: ${{ github.workspace }}/android-player-test/netfly-player-androidTest.apk
+          NETFLY_E2E_FIXTURE: ${{ github.workspace }}/android-player-fixture/fixture.mp4
           NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
         with:
           # L’image API 28 embarque WebView 66, trop ancien pour le bundle PWA actuel
