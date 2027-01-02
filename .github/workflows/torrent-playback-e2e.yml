@@ -1,0 +1,46 @@
+name: torrent-playback-e2e
+
+# Real end-to-end proof: BitTorrent peer -> Netfly librqbit Range server -> MPV decoder.
+# This is deliberately separate from the generic EXE/APK launch smoke tests.
+on:
+  pull_request:
+    paths:
+      - "src-tauri/engine/**"
+      - ".github/workflows/torrent-playback-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: torrent-playback-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-real-torrent-mpv:
+    name: "Real torrent -> Range -> MPV decoded playback"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install real media tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg mpv
+          ffmpeg -version | head -n 1
+          mpv --version | head -n 1
+      - name: Run real torrent playback proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path src-tauri/engine/Cargo.toml \
+            --test playback_e2e -- --nocapture 2>&1 | tee torrent-playback-e2e.log
+      - name: Upload playback evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: torrent-playback-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: torrent-playback-e2e.log
+          retention-days: 14
+          if-no-files-found: warn
