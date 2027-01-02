@@ -162,7 +162,7 @@ if [ -n "${NETFLY_PLAYER_TEST_APK:-}" ]; then
     fi
     grep '\\[ANDROID_TORRENT_FIXTURE\\] received_bytes=' "$NETFLY_TORRENT_ENGINE_LOG" | tail -n 5
   fi
-  kill "$FIXTURE_PID" 2>/dev/null || true
+  if [ -n "${FIXTURE_PID:-}" ]; then kill "$FIXTURE_PID" 2>/dev/null || true; fi
   echo "ANDROID NATIVE EXOPLAYER RENDER + PROGRESS + SEEK: PASS"
 fi
 
