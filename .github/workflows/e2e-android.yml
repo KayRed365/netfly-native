@@ -163,6 +163,32 @@ jobs:
             sleep $((attempt * 45))
           done
           find src-tauri/gen/android -type f -name '*.apk' -print -exec ls -lh {} \; | tee -a "$LOG"
+      - name: Compile Android native player instrumentation APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd src-tauri/gen/android
+          ./gradlew projects | tee "$GITHUB_WORKSPACE/android-gradle-projects.txt"
+          TASK="$(./gradlew tasks --all | awk '/assembleDebugAndroidTest/ {print $1; exit}')"
+          if [ -z "$TASK" ]; then
+            echo "::error::No assembleDebugAndroidTest task found; plugin instrumentation source set is not wired."
+            exit 1
+          fi
+          echo "Instrumentation Gradle task: $TASK"
+          ./gradlew "$TASK"
+          TEST_APK="$(find . -path '*/build/outputs/apk/androidTest/*/*.apk' -type f | head -n 1)"
+          if [ -z "$TEST_APK" ]; then
+            echo "::error::Android player instrumentation APK was not produced."
+            exit 1
+          fi
+          cp "$TEST_APK" "$GITHUB_WORKSPACE/netfly-player-androidTest.apk"
+          ls -lh "$GITHUB_WORKSPACE/netfly-player-androidTest.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netfly-player-androidTest
+          path: netfly-player-androidTest.apk
+          retention-days: 3
+          if-no-files-found: error
       - name: Collecte l'APK
         shell: bash
         run: |
