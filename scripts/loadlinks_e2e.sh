@@ -26,9 +26,20 @@ PLUGINS=(
   "Movix|https://github.com/blizzx4644/Movix-cloudstream/raw/refs/heads/main/MovixCloudstream.cs3"
 )
 
-call() {
-  printf '%s\n' "$1" '{"action":"quit"}' \
-    | timeout 240 java -jar "$JAR" 2>"$WORK/$2.stderr" | head -n1
+# Keep one bridge process alive for the complete search -> load -> loadLinks
+# chain. Starting a fresh JVM for each action adds startup/classloader cost and
+# does not represent the persistent native app bridge.
+coproc BRIDGE { timeout 240 java -jar "$JAR" 2>"$WORK/bridge.stderr"; }
+BRIDGE_READ="${BRIDGE[0]}"
+BRIDGE_WRITE="${BRIDGE[1]}"
+BRIDGE_PID_LOCAL="$BRIDGE_PID"
+RESPONSE=""
+bridge_call() {
+  printf '%s\n' "$1" >&"$BRIDGE_WRITE" || return 1
+  IFS= read -r -t 240 RESPONSE <&"$BRIDGE_READ" || {
+    echo "bridge returned no response (stderr: $WORK/bridge.stderr)" >&2
+    return 1
+  }
 }
 
 jget() { python3 -c "import json,sys; d=json.loads(sys.argv[1]); r=d.get('result') or {}; print(eval(sys.argv[2]))" "$1" "$2" 2>/dev/null; }
@@ -49,7 +60,10 @@ for entry in "${PLUGINS[@]}"; do
   echo "PLUGIN $NAME  query=\"$QUERY\""
   curl -fsSL --retry 3 --max-time 40 -o "$DEST" "$URL" || { echo "  download failed"; continue; }
 
-  R1="$(call "{\"id\":\"s\",\"action\":\"search\",\"pluginPath\":\"$DEST\",\"query\":\"$QUERY\"}" "$NAME.search")"
+  T0="$(date +%s%3N)"
+  bridge_call "{\"id\":\"s\",\"action\":\"search\",\"pluginPath\":\"$DEST\",\"query\":\"$QUERY\"}" || { echo "  search bridge call failed"; OVERALL=1; continue; }
+  R1="$RESPONSE"
+  echo "  [timing] search: $(( $(date +%s%3N) - T0 ))ms"
   N="$(jget "$R1" "len(r.get('results') or [])")"
   echo "  [1] search(\"$QUERY\") -> ${N:-0} results"
   SHOW="$(python3 - "$R1" "$QUERY" <<'PY'
@@ -68,7 +82,10 @@ PY
   if [ -z "$SHOW" ]; then echo "  no show url, skipping"; continue; fi
   echo "      picked: $SHOW"
 
-  R2="$(call "{\"id\":\"l\",\"action\":\"load\",\"pluginPath\":\"$DEST\",\"url\":\"$SHOW\"}" "$NAME.load")"
+  T0="$(date +%s%3N)"
+  bridge_call "{\"id\":\"l\",\"action\":\"load\",\"pluginPath\":\"$DEST\",\"url\":\"$SHOW\"}" || { echo "  load bridge call failed"; OVERALL=1; continue; }
+  R2="$RESPONSE"
+  echo "  [timing] load: $(( $(date +%s%3N) - T0 ))ms"
   echo "  [2] load() -> kind=$(jget "$R2" "r.get('kind')")  episodes=$(jget "$R2" "r.get('episodeCount')")  title=$(jget "$R2" "r.get('title')")"
   LK="$(linkage_in "$R2" "$WORK/$NAME.load.stderr")"
   [ -n "$LK" ] && { echo "      BRIDGE LINKAGE ERROR in load(): $LK"; OVERALL=1; continue; }
@@ -81,7 +98,10 @@ PY
   echo "      data: ${DATA:0:140}"
 
   REQ3="$(python3 -c 'import json,sys; print(json.dumps({"id":"ll","action":"loadLinks","pluginPath":sys.argv[1],"data":sys.argv[2]}))' "$DEST" "$DATA")"
-  R3="$(call "$REQ3" "$NAME.links")"
+  T0="$(date +%s%3N)"
+  bridge_call "$REQ3" || { echo "  loadLinks bridge call failed"; OVERALL=1; continue; }
+  R3="$RESPONSE"
+  echo "  [timing] loadLinks: $(( $(date +%s%3N) - T0 ))ms"
   echo "  [3] loadLinks() extractor log:"
   grep -E '^\[extractor\]' "$WORK/$NAME.links.stderr" | sed 's/^/      /' | head -n 40 || true
 
@@ -107,6 +127,10 @@ PY
   if [ "$(cat /tmp/ll_missing 2>/dev/null)" = "1" ]; then OVERALL=1; fi
   if [ "$OVERALL" != "1" ] && [ "$(cat /tmp/ll_direct 2>/dev/null || echo 0)" -gt 0 ]; then OVERALL=0; fi
 done
+
+# End the persistent bridge only after all three stages have completed.
+printf '%s\n' '{"action":"quit"}' >&"$BRIDGE_WRITE" 2>/dev/null || true
+wait "$BRIDGE_PID_LOCAL" 2>/dev/null || true
 
 echo "======================================================"
 case $OVERALL in
