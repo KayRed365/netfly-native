@@ -67,11 +67,21 @@ fn stop_mpv(child: &mut Child) {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
-    for tool in ["ffmpeg", "mpv"] {
-        assert!(
-            Command::new(tool).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false),
-            "{tool} is required by the playback E2E workflow"
-        );
+    let missing_tool = ["ffmpeg", "mpv"].into_iter().find(|tool| {
+        !Command::new(tool)
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    });
+    if let Some(tool) = missing_tool {
+        if std::env::var("NETFLY_PLAYBACK_E2E_REQUIRED").as_deref() == Ok("1") {
+            panic!("{tool} is required by the dedicated playback E2E workflow");
+        }
+        eprintln!("[PLAYBACK_E2E] skipped: {tool} is not installed (set NETFLY_PLAYBACK_E2E_REQUIRED=1 to make this fatal)");
+        return;
     }
 
     let root = temp_dir("playback-e2e");
