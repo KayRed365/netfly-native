@@ -295,6 +295,7 @@ jobs:
           NETFLY_APK: ${{ github.workspace }}/netfly-e2e.apk
           NETFLY_PLAYER_TEST_APK: ${{ github.workspace }}/android-player-test/netfly-player-androidTest.apk
           NETFLY_E2E_FIXTURE: ${{ github.workspace }}/android-player-fixture/fixture.mp4
+          NETFLY_TORRENT_ENGINE_LOG: ${{ github.workspace }}/android-player-fixture/torrent-engine.log
           NETFLY_PWA_URL: https://netfly.netflyapp.workers.dev
         with:
           # L’image API 28 embarque WebView 66, trop ancien pour le bundle PWA actuel
