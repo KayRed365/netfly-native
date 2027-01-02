@@ -218,3 +218,183 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
     assert!(leecher.play_stop(&play_id).await.expect("stop PLAY session"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+
+#[cfg(windows)]
+fn mpv_windows_property(pipe_name: &str, property: &str) -> Option<serde_json::Value> {
+    let script = format!(r#"
+$ErrorActionPreference = 'Stop'
+$p = [System.IO.Pipes.NamedPipeClientStream]::new('.', '{pipe_name}', [System.IO.Pipes.PipeDirection]::InOut)
+$p.Connect(2500)
+$w = [System.IO.StreamWriter]::new($p); $w.AutoFlush = $true
+$r = [System.IO.StreamReader]::new($p)
+$w.WriteLine('{{"command":["get_property","{property}"],"request_id":71}}')
+while ($true) {{
+  $line = $r.ReadLine()
+  if ($null -eq $line) {{ break }}
+  $v = $line | ConvertFrom-Json
+  if ($v.request_id -eq 71) {{ $v.data | ConvertTo-Json -Compress -Depth 12; break }}
+}}
+$p.Dispose()
+"#);
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).output().ok()?;
+    if !out.status.success() { return None; }
+    serde_json::from_slice(out.stdout.trim_ascii()).ok()
+}
+
+#[cfg(windows)]
+fn mpv_windows_command(pipe_name: &str, command: &str) -> bool {
+    let script = format!(r#"
+$ErrorActionPreference = 'Stop'
+$p = [System.IO.Pipes.NamedPipeClientStream]::new('.', '{pipe_name}', [System.IO.Pipes.PipeDirection]::InOut)
+$p.Connect(2500)
+$w = [System.IO.StreamWriter]::new($p); $w.AutoFlush = $true
+$r = [System.IO.StreamReader]::new($p)
+$w.WriteLine('{{"command":{command},"request_id":72}}')
+while ($true) {{
+  $line = $r.ReadLine()
+  if ($null -eq $line) {{ break }}
+  $v = $line | ConvertFrom-Json
+  if ($v.request_id -eq 72) {{ if ($v.error -eq 'success') {{ exit 0 }} else {{ exit 2 }} }}
+}}
+exit 3
+"#);
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdout(Stdio::null()).stderr(Stdio::null())
+        .status().map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_torrent_stream_is_decoded_and_seekable_in_bundled_mpv_windows() {
+    let ffmpeg = std::env::var("NETFLY_FFMPEG_PATH").unwrap_or_else(|_| "ffmpeg".into());
+    let mpv = std::env::var("NETFLY_MPV_PATH").unwrap_or_else(|_| "mpv.exe".into());
+    for tool in [&ffmpeg, &mpv] {
+        let ok = Command::new(tool).arg(if tool == &ffmpeg { "-version" } else { "--version" })
+            .stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+        assert!(ok, "required Windows playback tool unavailable: {tool}");
+    }
+
+    let root = temp_dir("playback-windows-e2e");
+    let source_video = root.join("source.mp4");
+    let generated = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "testsrc2=size=640x360:rate=24", "-f", "lavfi", "-i",
+            "sine=frequency=440:sample_rate=48000", "-t", "12", "-c:v", "libx264",
+            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"])
+        .arg(&source_video).status().expect("run ffmpeg");
+    assert!(generated.success(), "ffmpeg failed to generate H.264/AAC fixture");
+    let video = std::fs::read(&source_video).expect("read fixture");
+    assert!(video.len() > 100_000);
+
+    let (seeder, seed_dir) = start_engine("playback-windows-seeder").await;
+    let torrent_path = build_video_torrent_windows(&seed_dir, &video);
+    let seed = seeder.add_download(&seed_dir, torrent_path.to_str().unwrap(), None)
+        .await.expect("start Windows torrent seeder");
+    assert!(wait_for(Duration::from_secs(60), || async {
+        seeder.status(&seed.id).await.map(|s| s.finished).unwrap_or(false)
+    }).await, "Windows seeder did not verify fixture");
+    let peer = seeder.session.listen_addr().expect("seeder peer address");
+
+    let (leecher, _) = start_engine("playback-windows-leecher").await;
+    let prepared = leecher.prepare_play(torrent_path.to_str().unwrap(),
+        &req("Netfly Test", Some(1), Some(1)), None, Some(vec![peer]))
+        .await.expect("prepare Windows torrent playback");
+    let PrepareOutcome::Ready { play_id, torrent_id, stream_url, file_index, .. } = prepared else {
+        panic!("torrent_prepare not Ready: {prepared:?}");
+    };
+    assert_eq!(file_index, 0);
+    println!("[PLAYBACK_E2E_WINDOWS] torrent_prepare=Ready torrent_id={torrent_id} file_index={file_index}");
+
+    let parsed = url::Url::parse(&stream_url).expect("parse stream URL");
+    let host = parsed.host_str().expect("stream host");
+    let port = parsed.port_or_known_default().expect("stream port");
+    let mut range = std::net::TcpStream::connect((host, port)).expect("connect torrent Range server");
+    range.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(range, "GET {} HTTP/1.1\r\nHost: {}\r\nRange: bytes=32768-65535\r\nConnection: close\r\n\r\n",
+        parsed.path(), host).unwrap();
+    let mut response = Vec::new();
+    range.read_to_end(&mut response).expect("read Range response");
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n").expect("HTTP headers");
+    let headers = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+    assert!(headers.starts_with("http/1.1 206"), "Range response not 206: {headers}");
+    assert!(headers.contains(&format!("content-range: bytes 32768-65535/{}", video.len())));
+    assert_eq!(response.len() - split - 4, 32768);
+    println!("[PLAYBACK_E2E_WINDOWS] range=206 body_bytes=32768");
+
+    let pipe_name = format!("netfly-playback-e2e-{}", std::process::id());
+    let pipe_path = format!(r"\\.\pipe\{pipe_name}");
+    let log_path = root.join("mpv-windows-e2e.log");
+    let mut child = Command::new(&mpv)
+        .args(["--no-config", "--no-terminal", "--vo=null", "--ao=null", "--hwdec=no",
+            "--profile=low-latency", "--keep-open=no"])
+        .arg(format!("--input-ipc-server={pipe_path}"))
+        .arg(format!("--log-file={}", log_path.display()))
+        .arg(&stream_url)
+        .stdout(Stdio::null()).stderr(Stdio::piped())
+        .spawn().expect("launch bundled MPV on real torrent URL");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut dimensions = None;
+    while Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        if let Some(params) = mpv_windows_property(&pipe_name, "video-params") {
+            if params["w"].as_u64().unwrap_or(0) >= 320 && params["h"].as_u64().unwrap_or(0) >= 180 {
+                dimensions = Some(params); break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let dimensions = dimensions.unwrap_or_else(|| {
+        let stderr = child.stderr.take().map(|mut s| { let mut b=String::new(); let _=s.read_to_string(&mut b); b }).unwrap_or_default();
+        let _ = child.kill(); let _ = child.wait();
+        panic!("bundled MPV never decoded a video frame. stderr={stderr}");
+    });
+    let start = mpv_windows_property(&pipe_name, "time-pos").and_then(|v| v.as_f64()).expect("MPV start position");
+    std::thread::sleep(Duration::from_secs(3));
+    let end = mpv_windows_property(&pipe_name, "time-pos").and_then(|v| v.as_f64()).expect("MPV end position");
+    assert!(end - start >= 2.0, "MPV did not advance: {start} -> {end}");
+    let status = leecher.status(&torrent_id).await.expect("leecher status");
+    assert!(status.downloaded_bytes > 0, "no BitTorrent bytes received");
+    println!("[PLAYBACK_E2E_WINDOWS] mpv_decoded={}x{} position_start={start:.3}s position_end={end:.3}s delta={:.3}s torrent_received_bytes={}",
+        dimensions["w"], dimensions["h"], end-start, status.downloaded_bytes);
+
+    assert!(mpv_windows_command(&pipe_name, r#"["seek",8,"absolute","exact"]"#), "MPV rejected seek");
+    let seek_deadline = Instant::now() + Duration::from_secs(8);
+    let mut seek_position = None;
+    while Instant::now() < seek_deadline && child.try_wait().unwrap().is_none() {
+        if let Some(p) = mpv_windows_property(&pipe_name, "time-pos").and_then(|v| v.as_f64()) {
+            if p >= 7.5 { seek_position = Some(p); break; }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let seek_position = seek_position.expect("MPV did not reach seek target");
+    println!("[PLAYBACK_E2E_WINDOWS] seek=success target=8.000s actual={seek_position:.3}s");
+    let _ = child.kill(); let _ = child.wait();
+    assert!(leecher.play_stop(&play_id).await.expect("stop PLAY session"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(windows)]
+fn build_video_torrent_windows(dir: &std::path::Path, video: &[u8]) -> std::path::PathBuf {
+    const PIECE: usize = 16 * 1024;
+    let mut pieces = Vec::new();
+    for chunk in video.chunks(PIECE) { let mut h = Sha1::new(); h.update(chunk); pieces.extend_from_slice(&h.finish()); }
+    let info = benc_dict(&[
+        (b"length".to_vec(), benc_int(video.len() as i64)),
+        (b"name".to_vec(), benc_bytes(b"Netfly.Test.S01E01.mp4")),
+        (b"piece length".to_vec(), benc_int(PIECE as i64)),
+        (b"pieces".to_vec(), benc_bytes(&pieces)),
+    ]);
+    let torrent = benc_dict(&[
+        (b"announce".to_vec(), benc_bytes(b"http://127.0.0.1:1/announce")),
+        (b"info".to_vec(), info),
+    ]);
+    let path = dir.join("netfly-playback-test-windows.torrent");
+    std::fs::write(&path, torrent).expect("write torrent metadata");
+    std::fs::create_dir_all(dir.join("Downloads")).expect("create seeder directory");
+    std::fs::write(dir.join("Downloads").join("Netfly.Test.S01E01.mp4"), video).expect("write seeder video");
+    path
+}
