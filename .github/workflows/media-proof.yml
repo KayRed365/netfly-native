@@ -85,11 +85,14 @@ jobs:
             fi
             sleep 30
           done
-      - name: Fail on bridge error (missing class / crash)
+      - name: Fail on bridge or progressive extraction error
         shell: bash
         run: |
           if grep -q "LOADLINKS VERDICT: BRIDGE ERROR" loadlinks.log; then
             echo "The bridge itself failed: see MISSING CLASS above"; exit 1
+          fi
+          if grep -q "LOADLINKS VERDICT: EXTRACTION FAIL" loadlinks.log; then
+            echo "No direct URL or no progressive extractor-link event was emitted"; exit 1
           fi
       - uses: actions/upload-artifact@v4
         if: always()
