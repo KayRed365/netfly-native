@@ -30,6 +30,32 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve real BitTorrent stream for Android ExoPlayer E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked --manifest-path src-tauri/Cargo.toml -p netfly-torrent-engine --example android_playback_fixture -- android-player-fixture/fixture.mp4 android-player-fixture/stream-url.txt > android-player-fixture/torrent-engine.log 2>&1 &
+          ENGINE_PID=$!
+          echo "$ENGINE_PID" > android-player-fixture/torrent-engine.pid
+          for attempt in $(seq 1 120); do
+            if [ -s android-player-fixture/stream-url.txt ]; then break; fi
+            if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
+              cat android-player-fixture/torrent-engine.log
+              echo "::error::Real librqbit fixture process exited before publishing stream URL."
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ ! -s android-player-fixture/stream-url.txt ]; then
+            cat android-player-fixture/torrent-engine.log
+            echo "::error::Timed out waiting for real torrent Range URL."
+            exit 1
+          fi
+          STREAM_URL="$(cat android-player-fixture/stream-url.txt)"
+          echo "NETFLY_TORRENT_STREAM_URL=$STREAM_URL" >> "$GITHUB_ENV"
+          cat android-player-fixture/torrent-engine.log
+          echo "Android ExoPlayer will consume real librqbit stream: $STREAM_URL"
       - name: Resolve Android SDK, NDK (x86_64)
         shell: bash
         run: |
