@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
     let (seeder, _) = start_engine(&seed_root).await?;
     std::fs::create_dir_all(seed_root.join("Downloads"))?;
     std::fs::copy(&video_path, seed_root.join("Downloads/Netfly.Android.E2E.S01E01.mp4"))?;
-    let seed = seeder.add_download(&seed_root, torrent_path.to_str().unwrap(), None).await?;
+    let seed = seeder.add_download(&seed_root, torrent_path.to_str().unwrap(), None).await.map_err(anyhow::Error::msg)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if seeder.status(&seed.id).await.map(|s| s.finished).unwrap_or(false) { break; }
@@ -76,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
         &PlayRequest { title: "Netfly Android E2E".into(), season: Some(1), episode: Some(1) },
         None,
         Some(vec![peer]),
-    ).await?;
+    ).await.map_err(anyhow::Error::msg)?;
     let PrepareOutcome::Ready { play_id: _, torrent_id, stream_url, file_index, .. } = prepared else {
         anyhow::bail!("torrent_prepare not Ready: {prepared:?}");
     };
@@ -102,6 +102,6 @@ async fn main() -> anyhow::Result<()> {
 async fn start_engine(root: &Path) -> anyhow::Result<(std::sync::Arc<Engine>, PathBuf)> {
     let data = root.to_path_buf();
     std::fs::create_dir_all(data.join("Downloads"))?;
-    let engine = Engine::start(&data.join("Downloads"), &data.join("PlayCache")).await?;
+    let engine = Engine::start(&data.join("Downloads"), &data.join("PlayCache")).await.map_err(anyhow::Error::msg)?;
     Ok((engine, data))
 }
