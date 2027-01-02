@@ -130,6 +130,8 @@ done
 
 # End the persistent bridge only after all three stages have completed.
 printf '%s\n' '{"action":"quit"}' >&"$BRIDGE_WRITE" 2>/dev/null || true
+exec {BRIDGE_WRITE}>&-
+exec {BRIDGE_READ}<&-
 wait "$BRIDGE_PID_LOCAL" 2>/dev/null || true
 
 echo "======================================================"
