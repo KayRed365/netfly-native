@@ -117,6 +117,7 @@ if delta < 2000:
     raise SystemExit(f"::error::Video clock did not advance sufficiently: deltaMs={delta}")
 print(f"EXOPLAYER MEDIA PASS (emulator): frame={width}x{height}; position delta={delta}ms")
 PY
+python3 -m pip install --quiet Pillow
 adb_timeout 20 exec-out screencap -p > "$OUT/player-screen.png"
 python3 - "$OUT/player-screen.png" <<'PY'
 import sys
