@@ -76,7 +76,8 @@ jobs:
           $mpv = Get-ChildItem $extract -Filter mpv.exe -File -Recurse | Select-Object -First 1
           if (-not $mpv) { throw 'mpv.exe missing from pinned archive' }
           "NETFLY_MPV_PATH=$($mpv.FullName)" >> $env:GITHUB_ENV
-          "NETFLY_FFMPEG_PATH=$(Get-Command ffmpeg.exe).Source" >> $env:GITHUB_ENV
+          $ffmpegPath = (Get-Command ffmpeg.exe).Source
+          "NETFLY_FFMPEG_PATH=$ffmpegPath" >> $env:GITHUB_ENV
           & $mpv.FullName --version | Select-Object -First 1
           Write-Host "Verified pinned MPV SHA256: $actual"
       - name: Run real BitTorrent playback through bundled Windows MPV
