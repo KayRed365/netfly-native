@@ -103,7 +103,7 @@ PY
   R3="$RESPONSE"
   echo "  [timing] loadLinks: $(( $(date +%s%3N) - T0 ))ms"
   echo "  [3] loadLinks() extractor log:"
-  grep -E '^\[extractor\]' "$WORK/$NAME.links.stderr" | sed 's/^/      /' | head -n 40 || true
+  grep -E '^\[extractor\]' "$WORK/bridge.stderr" | sed 's/^/      /' | head -n 40 || true
 
   python3 - "$R3" "$NAME" <<'PY'
 import json,sys
