@@ -111,6 +111,7 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
         panic!("torrent_prepare did not return Ready: {prepared:?}");
     };
     assert_eq!(file_index, 0);
+    println!("[PLAYBACK_E2E] torrent_prepare=Ready torrent_id={torrent_id} file_index={file_index}");
 
     // Verify a non-zero Range request against the actual torrent HTTP server.
     let parsed = url::Url::parse(&stream_url).expect("parse stream URL");
@@ -128,6 +129,7 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
     assert!(headers.contains(&format!("content-range: bytes 32768-65535/{}", video.len())),
         "wrong Content-Range: {headers}");
     assert_eq!(response.len() - split - 4, 32768, "wrong Range body length");
+    println!("[PLAYBACK_E2E] range=206 content_range=bytes 32768-65535/{} body_bytes=32768", video.len());
 
     let socket = root.join("mpv-ipc.sock");
     let mut mpv = Command::new("mpv")
@@ -159,6 +161,10 @@ async fn real_torrent_stream_is_decoded_and_advances_in_mpv() {
     let end = mpv_property(&socket, "time-pos").and_then(|v| v.as_f64()).expect("MPV time-pos after 3s");
     assert!(end - start >= 2.0, "MPV did not advance: start={start}, end={end}");
     assert!(dimensions["w"].as_u64().unwrap() > 0 && dimensions["h"].as_u64().unwrap() > 0);
+    let status = leecher.status(&torrent_id).await.expect("leecher status after playback");
+    assert!(status.downloaded_bytes > 0, "torrent engine reports no received bytes");
+    println!("[PLAYBACK_E2E] mpv_decoded={}x{} position_start={start:.3}s position_end={end:.3}s delta={:.3}s torrent_received_bytes={}",
+        dimensions["w"], dimensions["h"], end - start, status.downloaded_bytes);
 
     stop_mpv(&mut mpv);
     assert!(leecher.play_stop(&play_id).await.expect("stop PLAY session"));
