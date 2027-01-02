@@ -234,6 +234,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v4
         with:
           name: netfly-e2e-apk
@@ -258,7 +259,7 @@ jobs:
           cargo run --locked --manifest-path src-tauri/Cargo.toml -p netfly-torrent-engine --example android_playback_fixture -- android-player-fixture/fixture.mp4 android-player-fixture/stream-url.txt > android-player-fixture/torrent-engine.log 2>&1 &
           ENGINE_PID=$!
           echo "$ENGINE_PID" > android-player-fixture/torrent-engine.pid
-          for attempt in $(seq 1 120); do
+          for attempt in $(seq 1 600); do
             if [ -s android-player-fixture/stream-url.txt ]; then break; fi
             if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
               cat android-player-fixture/torrent-engine.log
